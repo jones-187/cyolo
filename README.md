@@ -38,10 +38,18 @@ cyolo pi --allow-version-mismatch
 | 宿主 `.agents/skills/modsearch` 软链解析出的包目录、`$HOME/.modsearch` | 相同绝对路径 | 只读 |
 | `$HOME/.ssh`、`$HOME/.gitconfig`、Java、Maven | 相同绝对路径或 `/opt` | 只读 |
 
-在 `~/.bashrc` 中加入下面的函数，可以在任意新开的 Bash 终端使用 `cyolo`。函数只调用仓库入口，不复制业务逻辑：
+在 `~/.bashrc` 中加入下面的函数，可以在任意新开的 Bash 终端使用 `cyolo`。函数只调用仓库入口，不复制业务逻辑。
+
+函数里的路径换成你自己的克隆位置。在仓库目录里执行下面这行，它会按当前位置打印出可直接粘贴的函数定义：
 
 ```bash
-cyolo() { "$HOME/projects/cyolo/bin/cyolo" "$@"; }
+printf 'cyolo() { "%s/bin/cyolo" "$@"; }\n' "$PWD"
+```
+
+也可以手写，把路径替换成实际位置：
+
+```bash
+cyolo() { "/你的克隆位置/bin/cyolo" "$@"; }
 ```
 
 保存后运行 `source ~/.bashrc`，或重新打开终端。裸 `cyolo` 和 `cyolo pi` 都会启动 Pi。裸 `cyolo` 的默认行为已经从旧入口改为 Pi，旧 Claude/Codex 入口使用 `cc`、`claude`、`cx` 或 `codex`。
