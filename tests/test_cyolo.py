@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -46,7 +47,7 @@ raise SystemExit(64)
 
 
 class CyoloCliTests(unittest.TestCase):
-    def run_cli(self, cwd, *args, state=None, extra_env=None, host_home=None, temp_dir=None):
+    def run_cli(self, cwd, *args, state=None, extra_env=None, host_home=None, temp_dir=None, entry=None):
         state = {"image": True, "container": True, "state": "running", **(state or {})}
         with tempfile.TemporaryDirectory(dir=temp_dir) as td:
             td = pathlib.Path(td); tools = td / "tools"; tools.mkdir()
@@ -69,7 +70,7 @@ class CyoloCliTests(unittest.TestCase):
             }; env.update(extra_env or {})
             (home / "app" / "claude-docker").mkdir(parents=True, exist_ok=True)
             (home / "app" / "codex-docker").mkdir(parents=True, exist_ok=True)
-            result = subprocess.run([str(ENTRY), *args], cwd=cwd, env=env, text=True, capture_output=True)
+            result = subprocess.run([str(entry or ENTRY), *args], cwd=cwd, env=env, text=True, capture_output=True)
             calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
             return result, calls
 
@@ -178,6 +179,25 @@ class CyoloCliTests(unittest.TestCase):
         self.assertIn("CYolo_SECRET", names)
         for forbidden in ("HOME", "PATH", "SHLVL", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"): self.assertNotIn(forbidden, names)
         rendered = json.dumps(calls, ensure_ascii=False); self.assertNotIn("line one", rendered); self.assertNotIn("line two", rendered)
+
+    def test_local_override_file_is_loaded_only_when_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "repo"
+            shutil.copytree(ROOT / "bin", repo / "bin")
+            shutil.copytree(ROOT / "pi", repo / "pi")
+            entry = repo / "bin" / "cyolo"
+            result, calls = self.run_cli(td, "pi", state={"container": False}, entry=entry)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            compose = next(c for c in calls if c[:1] == ["compose"])
+            self.assertEqual(compose.count("-f"), 1)
+
+            local = repo / "pi" / "docker-compose.override.yml"
+            local.write_text("services:\n  pi:\n    volumes: []\n", encoding="utf-8")
+            result, calls = self.run_cli(td, "pi", state={"container": False}, entry=entry)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            compose = next(c for c in calls if c[:1] == ["compose"])
+            self.assertEqual(compose.count("-f"), 2)
+            self.assertIn(str(local), compose)
 
     def test_deprecated_entries_warn_and_use_old_compose(self):
         for name in ("cc", "cx"):

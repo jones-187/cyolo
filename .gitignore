@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 *.local
+pi/docker-compose.override.yml
 secrets/
 credentials/
 *.pem

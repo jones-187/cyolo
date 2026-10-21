@@ -26,17 +26,31 @@ cyolo pi --allow-version-mismatch
 
 镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、uv/uvx 和 Grafana MCP；Grafana uv 缓存使用持久 Docker volume。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
 
-挂载关系固定如下：
+挂载关系如下：
 
 | 宿主路径 | 容器路径 | 权限 |
 | --- | --- | --- |
 | `$HOME/projects` | `$HOME/projects` | 读写 |
 | `/tmp` | `/tmp` | 读写 |
+| 可选的 Windows 盘符（默认不挂载，见下文） | 相同绝对路径 | 只读 |
 | cyolo 项目根目录 | 相同绝对路径 | 读写 |
 | `$HOME/.pi`、`$HOME/.codex`、`$HOME/.m2` | 相同绝对路径 | 读写 |
-| `$HOME/.agents`、OpenCode 配置、禅道部署目录 | 相同绝对路径 | 只读 |
+| `$HOME/.agents`、OpenCode 配置、itl-api 通道配置、禅道部署目录 | 相同绝对路径 | 只读 |
 | 宿主 `.agents/skills/modsearch` 软链解析出的包目录、`$HOME/.modsearch` | 相同绝对路径 | 只读 |
-| `$HOME/.ssh`、`$HOME/.gitconfig`、Java、Maven | 相同绝对路径或 `/opt` | 只读 |
+| `$HOME/.ssh`、`$HOME/.gitconfig`、`$HOME/.githooks`、Java、Maven | 相同绝对路径或 `/opt` | 只读 |
+
+默认不挂载任何 Windows 盘。需要只读访问 Windows 文件时，创建 `pi/docker-compose.override.yml`（不提交），写入：
+
+```yaml
+services:
+  pi:
+    volumes:
+      - /mnt/f:/mnt/f:ro
+```
+
+需要多块盘就加多行。入口只在创建容器时加载这个文件；它已加入 `.gitignore`，不会提交。改完重建容器。
+
+只读挂载阻止容器内修改和删除，但不会阻止读取，整个磁盘内容对容器可见。额外挂载不改变可启动目录白名单：仍然只能从 `$HOME/projects`、`/tmp` 或本仓库启动。
 
 在 `~/.bashrc` 中加入下面的函数，可以在任意新开的 Bash 终端使用 `cyolo`。函数只调用仓库入口，不复制业务逻辑。
 

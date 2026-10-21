@@ -26,6 +26,8 @@ services:
     volumes:
       - ${HOST_HOME}/projects:${HOST_HOME}/projects
       - /tmp:/tmp
+      # 本地 Windows 盘只读挂载写在 pi/docker-compose.override.yml（不提交）。
+      # 示例：- /mnt/f:/mnt/f:ro
       - ${CYOLO_ROOT}:${CYOLO_ROOT}
       - ${HOST_HOME}/.pi:${HOST_HOME}/.pi
       - ${HOST_HOME}/.codex:${HOST_HOME}/.codex
@@ -33,9 +35,11 @@ services:
       - ${MODSEARCH_PACKAGE_DIR}:${MODSEARCH_PACKAGE_DIR}:ro
       - ${HOST_HOME}/.modsearch:${HOST_HOME}/.modsearch:ro
       - ${HOST_HOME}/.config/opencode:${HOST_HOME}/.config/opencode:ro
+      - ${HOST_HOME}/.config/itl-api:${HOST_HOME}/.config/itl-api:ro
       - ${HOST_HOME}/.local/share/zentao-bug-ops-mcp:${HOST_HOME}/.local/share/zentao-bug-ops-mcp:ro
       - ${HOST_HOME}/.ssh:${HOST_HOME}/.ssh:ro
       - ${HOST_HOME}/.gitconfig:${HOST_HOME}/.gitconfig:ro
+      - ${HOST_HOME}/.githooks:${HOST_HOME}/.githooks:ro
       - ${HOST_HOME}/.sdkman/candidates/maven/current:/opt/maven:ro
       - ${HOST_HOME}/.sdkman/candidates/java/current:/opt/java:ro
       - ${HOST_HOME}/.m2:${HOST_HOME}/.m2

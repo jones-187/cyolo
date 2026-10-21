@@ -75,6 +75,10 @@ host_version=$(version pi --version) || die '无法读取宿主 Pi 版本；请�
 export HOST_HOME HOST_USER HOST_UID HOST_GID
 export CYOLO_ROOT="$SCRIPT_DIR" PI_VERSION="$host_version"
 compose=(docker compose --project-name cyolo -f "$SCRIPT_DIR/pi/docker-compose.yml")
+local_compose="$SCRIPT_DIR/pi/docker-compose.override.yml"
+if [[ -f $local_compose ]]; then
+    compose+=(-f "$local_compose")
+fi
 
 prepare_modsearch() {
     local skill_path="$HOST_HOME/.agents/skills/modsearch" resolved
