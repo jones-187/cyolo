@@ -11,7 +11,7 @@
 - SSH 私钥不进入镜像或仓库；宿主 SSH 和 Git 配置保持只读挂载。
 - Git 身份和 GitHub SSH 账户仅通过本仓库 `.git/config` 设置，不修改全局 Git/SSH 配置；仓库内不得保存私钥内容。
 - 固定映射根目录及其任意深度子目录都允许启动。未映射 cwd 立即失败，不为 cwd 动态重建容器。
-- 本地实际挂载写在 `pi/docker-compose.override.yml`，不提交。修改它时，判断是否需要同步维护 `pi/docker-compose.yml` 里的注释示例和 README 的挂载说明。
+- 新增挂载或配置项时，先问用户是否为本地专用，再推荐写入对应文件：本地专用写 `pi/docker-compose.override.yml`（不提交），跨机器通用写 `pi/docker-compose.yml`。修改 override 时，判断是否需要同步维护 `pi/docker-compose.yml` 里的注释示例和 README 的挂载说明。
 - 普通启动不隐含构建。Pi 版本不一致立即失败并给出准确更新/应急命令；跳过参数只影响版本检查。
 - 宿主和容器共享 Pi 配置与会话，不恢复已删除的审批扩展，不新增 MCP。生产查询保留人工确认例外。
 - 环境变量使用自动传递加黑名单。只在本次执行中传递，不能生成纳入版本控制的 secret 文件。
