@@ -92,6 +92,14 @@ prepare_modsearch() {
     export MODSEARCH_PACKAGE_DIR
 }
 
+prepare_bind_mounts() {
+    local config_json
+    command -v python3 >/dev/null || die '检查宿主挂载目录需要 python3，未找到；请先安装 python3 再试。'
+    config_json=$("${compose[@]}" config --format json) || die '无法读取 Compose 配置，拒绝创建容器。'
+    printf '%s\n' "$config_json" | python3 "$SCRIPT_DIR/scripts/prepare_bind_mounts.py" \
+        || die '宿主挂载目录未就绪，未创建容器。'
+}
+
 container_state=$(docker container inspect --format '{{.State.Status}}' "$CONTAINER" 2>/dev/null || true)
 
 check_update_allowed() {
@@ -119,6 +127,7 @@ check_update_allowed() {
 if ((build)); then
     check_update_allowed
     prepare_modsearch
+    prepare_bind_mounts
     "${compose[@]}" build pi || die 'Pi 镜像构建失败；未替换容器。修复网络后执行：cyolo pi --build。'
     check_update_allowed
     "${compose[@]}" up -d --no-build --pull never pi || die 'Pi 镜像已构建，但容器启动失败。'
@@ -127,7 +136,7 @@ else
     case $container_state in
         running) ;;
         exited|created) docker start "$CONTAINER" >/dev/null || die '无法启动已有 Pi 容器。' ;;
-        '') prepare_modsearch; "${compose[@]}" up -d --no-build --pull never pi || die '无法创建 Pi 容器。' ;;
+        '') prepare_modsearch; prepare_bind_mounts; "${compose[@]}" up -d --no-build --pull never pi || die '无法创建 Pi 容器。' ;;
         *) die 'Pi 容器不是可用状态，请检查容器。' ;;
     esac
 fi

@@ -23,6 +23,13 @@ if argv[:1] == ["info"]:
     raise SystemExit(0)
 if argv[:2] == ["image", "inspect"]:
     raise SystemExit(0 if state.get("image", True) else 1)
+if argv[:1] == ["compose"] and "config" in argv:
+    config = state.get("compose_config")
+    if config is None:
+        projects = os.path.join(os.environ["HOME"], "projects")
+        config = {"services": {"pi": {"volumes": [{"type": "bind", "source": projects, "target": projects}]}}}
+    print(json.dumps(config))
+    raise SystemExit(state.get("compose_config_status", 0))
 if argv and argv[0] == "compose":
     with open(os.environ["FAKE_DOCKER_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps(["__compose_env__", os.environ.get("MODSEARCH_PACKAGE_DIR", "")]) + "\n")
@@ -180,11 +187,82 @@ class CyoloCliTests(unittest.TestCase):
         for forbidden in ("HOME", "PATH", "SHLVL", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"): self.assertNotIn(forbidden, names)
         rendered = json.dumps(calls, ensure_ascii=False); self.assertNotIn("line one", rendered); self.assertNotIn("line two", rendered)
 
+    def test_missing_writable_mount_under_home_is_created_before_up(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"; project = home / "projects" / "demo"; project.mkdir(parents=True)
+            cache = home / ".cache" / "itl-api"
+            config = {"services": {"pi": {"volumes": [{"type": "bind", "source": str(cache), "target": str(cache)}]}}}
+            result, calls = self.run_cli(project, "pi", state={"container": False, "compose_config": config}, host_home=home)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(cache.is_dir())
+            self.assertEqual(cache.stat().st_uid, os.getuid())
+            self.assertIn("已创建宿主目录", result.stderr)
+            subcommands = [c for c in calls if c[:1] == ["compose"]]
+            self.assertIn("config", subcommands[0])
+            self.assertIn("up", subcommands[1])
+
+    @unittest.skipIf(os.geteuid() == 0, "root 不检查目录写权限")
+    def test_unwritable_mount_blocks_container_creation(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"; project = home / "projects" / "demo"; project.mkdir(parents=True)
+            cache = home / ".cache" / "itl-api"; cache.mkdir(parents=True); cache.chmod(0o555)
+            config = {"services": {"pi": {"volumes": [{"type": "bind", "source": str(cache), "target": str(cache)}]}}}
+            result, calls = self.run_cli(project, "pi", state={"container": False, "compose_config": config}, host_home=home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(str(cache), result.stderr)
+            self.assertIn("sudo chown", result.stderr)
+            self.assertFalse(any(c[:1] == ["compose"] and "up" in c for c in calls))
+
+    def test_read_only_and_volume_mounts_are_not_checked_or_created(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"; project = home / "projects" / "demo"; project.mkdir(parents=True)
+            read_only = home / "readonly-missing"
+            config = {"services": {"pi": {"volumes": [
+                {"type": "bind", "source": str(read_only), "target": str(read_only), "read_only": True},
+                {"type": "volume", "source": "pi_yolo_uv_cache", "target": str(home / ".cache" / "uv")},
+            ]}}}
+            result, calls = self.run_cli(project, "pi", state={"container": False, "compose_config": config}, host_home=home)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(read_only.exists())
+            self.assertTrue(any(c[:1] == ["compose"] and "up" in c for c in calls))
+
+    def test_missing_writable_mount_outside_home_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"; project = home / "projects" / "demo"; project.mkdir(parents=True)
+            outside = pathlib.Path(td) / "outside" / "cache"
+            config = {"services": {"pi": {"volumes": [{"type": "bind", "source": str(outside), "target": str(outside)}]}}}
+            result, calls = self.run_cli(project, "pi", state={"container": False, "compose_config": config}, host_home=home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(outside.exists())
+            self.assertIn(str(outside), result.stderr)
+            self.assertFalse(any(c[:1] == ["compose"] and "up" in c for c in calls))
+
+    @unittest.skipIf(os.geteuid() == 0, "root 不检查目录写权限")
+    def test_build_checks_mounts_before_building(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"; project = home / "projects" / "demo"; project.mkdir(parents=True)
+            cache = home / ".cache" / "itl-api"; cache.mkdir(parents=True); cache.chmod(0o555)
+            config = {"services": {"pi": {"volumes": [{"type": "bind", "source": str(cache), "target": str(cache)}]}}}
+            result, calls = self.run_cli(project, "pi", "--build", state={"container": False, "compose_config": config}, host_home=home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(str(cache), result.stderr)
+            self.assertFalse(any(c[:1] == ["compose"] and "build" in c for c in calls))
+
+    def test_unreadable_compose_config_blocks_container_creation(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td) / "home"; project = home / "projects" / "demo"; project.mkdir(parents=True)
+            result, calls = self.run_cli(project, "pi", state={"container": False, "compose_config_status": 1}, host_home=home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("无法读取 Compose 配置", result.stderr)
+            self.assertFalse(any(c[:1] == ["compose"] and "up" in c for c in calls))
+
     def test_local_override_file_is_loaded_only_when_present(self):
         with tempfile.TemporaryDirectory() as td:
             repo = pathlib.Path(td) / "repo"
             shutil.copytree(ROOT / "bin", repo / "bin")
-            shutil.copytree(ROOT / "pi", repo / "pi")
+            shutil.copytree(ROOT / "scripts", repo / "scripts")
+            # 本地 override 不属于仓库内容，复制时不带，否则 -f 计数会多一份。
+            shutil.copytree(ROOT / "pi", repo / "pi", ignore=shutil.ignore_patterns("docker-compose.override.yml"))
             entry = repo / "bin" / "cyolo"
             result, calls = self.run_cli(td, "pi", state={"container": False}, entry=entry)
             self.assertEqual(result.returncode, 0, result.stderr)
