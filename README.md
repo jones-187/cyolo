@@ -37,7 +37,10 @@ cyolo pi --allow-version-mismatch
 | `$HOME/.pi`、`$HOME/.codex`、`$HOME/.m2` | 相同绝对路径 | 读写 |
 | `$HOME/.agents`、OpenCode 配置、itl-api 通道配置、禅道部署目录 | 相同绝对路径 | 只读 |
 | 宿主 `.agents/skills/modsearch` 软链解析出的包目录、`$HOME/.modsearch` | 相同绝对路径 | 只读 |
-| `$HOME/.ssh`、`$HOME/.gitconfig`、`$HOME/.githooks`、Java、Maven | 相同绝对路径或 `/opt` | 只读 |
+| `$HOME/.ssh`、`$HOME/.gitconfig`、`$HOME/.githooks` | 相同绝对路径 | 只读 |
+| `$HOME/.sdkman`、`/opt/java`、`/opt/maven` | 相同绝对路径；`/opt` 下是宿主 sdkman 的 current 版本 | 只读 |
+
+整个 `$HOME/.sdkman` 只读挂载是为了在容器内按项目切换 JDK 或 Maven 版本，例如 `source ~/.sdkman/bin/sdkman-init.sh && sdk use java 8.0.362-zulu`，这条命令只改当前 shell 的环境变量，不需要写磁盘。只读权限因此不支持 `sdk install` 和 `sdk default`；后者还会改写宿主 `current` 软链，影响宿主自身的构建。
 
 默认不挂载任何 Windows 盘。需要只读访问 Windows 文件时，创建 `pi/docker-compose.override.yml`（不提交），写入：
 

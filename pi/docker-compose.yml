@@ -40,6 +40,9 @@ services:
       - ${HOST_HOME}/.ssh:${HOST_HOME}/.ssh:ro
       - ${HOST_HOME}/.gitconfig:${HOST_HOME}/.gitconfig:ro
       - ${HOST_HOME}/.githooks:${HOST_HOME}/.githooks:ro
+      # 整个 sdkman 目录只读可见，容器内才能按项目切换版本：
+      # source ~/.sdkman/bin/sdkman-init.sh && sdk use java 8.0.362-zulu
+      - ${HOST_HOME}/.sdkman:${HOST_HOME}/.sdkman:ro
       - ${HOST_HOME}/.sdkman/candidates/maven/current:/opt/maven:ro
       - ${HOST_HOME}/.sdkman/candidates/java/current:/opt/java:ro
       - ${HOST_HOME}/.m2:${HOST_HOME}/.m2
