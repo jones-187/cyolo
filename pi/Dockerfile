@@ -28,9 +28,12 @@ ENV UV_TOOL_DIR=/opt/uv-tools \
     UV_TOOL_BIN_DIR=/usr/local/bin \
     UV_PYTHON_DOWNLOADS=never
 
+# 宿主挂载的 mysql-query-diagnostics 技能带 Redis 工具，它在函数内懒加载 import redis，
+# 所以镜像里要预先装好，不能依赖宿主的 Python 包。
+# 容器 Python 3.11.2 低于 3.11.3，redis 的 Requires-Dist 标记会自动带入 async_timeout。
 RUN test -n "${PI_VERSION}" \
     && npm install --global "@earendil-works/pi-coding-agent@${PI_VERSION}" \
-    && python3 -m pip install --break-system-packages 'PyYAML>=5.4' 'sqlglot>=24.0' 'PyMySQL>=1.1' uv \
+    && python3 -m pip install --break-system-packages 'PyYAML>=5.4' 'sqlglot>=24.0' 'PyMySQL>=1.1' 'redis>=5.0' uv \
     && uv tool install --python /usr/bin/python3 mcp-grafana \
     && uvx --offline --python /usr/bin/python3 mcp-grafana --help >/dev/null \
     && git config --system core.quotepath false \
