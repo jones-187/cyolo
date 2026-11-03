@@ -34,8 +34,63 @@ legacy() {
         "$container" bash -c "$command"
 }
 
+clean_sessions() {
+    local output annotated state row pid started elapsed rss terminal clients answer
+    local -a lines pids
+    if (($#)); then die 'clean 不接受参数；直接执行 cyolo clean。'; fi
+    command -v docker >/dev/null || die '找不到 Docker 命令。'
+    command -v python3 >/dev/null || die '配对终端需要宿主 python3，未找到。'
+    docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || die '无法连接 Docker，请检查 Docker 服务和当前用户权限。'
+    state=$(docker container inspect --format '{{.State.Status}}' "$CONTAINER" 2>/dev/null || true)
+    if [[ -z $state ]]; then
+        die "找不到容器 $CONTAINER，没有可清理的 Pi 进程。"
+    fi
+    if [[ $state != running ]]; then
+        die "容器 $CONTAINER 当前状态是 $state，未在运行，没有可清理的 Pi 进程。"
+    fi
+    if ! output=$(docker exec -i --user "$HOST_USER" "$CONTAINER" python3 - \
+        < "$SCRIPT_DIR/scripts/list_pi_processes.py"); then
+        die '无法读取容器内进程列表，未做任何清理。'
+    fi
+    if [[ -z $output ]]; then
+        printf '容器 %s 内没有 Pi 进程。\n' "$CONTAINER"
+        exit 0
+    fi
+    if ! annotated=$(printf '%s\n' "$output" | python3 "$SCRIPT_DIR/scripts/match_pi_clients.py" "$CONTAINER"); then
+        die '无法在宿主侧配对终端，未做任何清理。'
+    fi
+    mapfile -t lines <<< "$annotated"
+    clients=${lines[0]#'#clients='}
+    lines=("${lines[@]:1}")
+    pids=()
+    printf '容器 %s 内 %d 个 Pi 进程；宿主侧 docker exec 客户端 %s 个：\n\n' \
+        "$CONTAINER" "${#lines[@]}" "$clients"
+    for row in "${lines[@]}"; do
+        IFS=$'\t' read -r pid started elapsed rss _ terminal <<< "$row"
+        pids+=("$pid")
+        printf '  PID %-7s 启动 %s  存活 %s  内存 %s MB  终端 %s\n' \
+            "$pid" "$started" "$elapsed" "$rss" "$terminal"
+    done
+    printf '\n终端列：在 = 宿主还有 docker exec 客户端拉着它；已断 = 终端已经没了，是残留；多个 = 无法区分。\n'
+    printf '以上进程会全部终止。正在执行的 Pi 任务会中断，未保存的回复会丢失。\n\n'
+    [[ -t 0 ]] || die '当前不是终端，拒绝清理。请在交互式终端执行 cyolo clean。'
+    printf '确认清理请输入 yes 并回车，其他任何输入都取消：'
+    read -r answer || answer=
+    printf '\n'
+    if [[ $answer != yes ]]; then
+        printf '已取消，没有终止任何进程。\n'
+        exit 1
+    fi
+    if ! docker exec --user "$HOST_USER" "$CONTAINER" /bin/sh -c 'kill -TERM "$@"' sh "${pids[@]}"; then
+        die '发送 SIGTERM 失败，请检查容器状态。'
+    fi
+    printf '已向 %d 个进程发送 SIGTERM：%s\n' "${#pids[@]}" "${pids[*]}"
+    printf 'Pi 收到 SIGTERM 会自行退出。稍等几秒后再执行 cyolo clean 复核。\n'
+}
+
 case ${1:-} in
     cc|claude|cx|codex) legacy "$@" ;;
+    clean) shift; clean_sessions "$@"; exit 0 ;;
     pi) shift ;;
 esac
 
@@ -111,7 +166,7 @@ check_update_allowed() {
         fi
         case $process_state in
             idle) ;;
-            busy) die '容器内仍有 Pi 进程，拒绝更新。退出所有容器 Pi 会话后执行：cyolo pi --build。' ;;
+            busy) die '容器内仍有 Pi 进程，拒绝更新。若有会话是关闭终端后留下的残留，先执行 cyolo clean 查看并清理；确实在用的会话请在容器内退出后重试。' ;;
             *) die '容器进程检查返回异常，拒绝更新。' ;;
         esac
     elif [[ -z $state ]]; then

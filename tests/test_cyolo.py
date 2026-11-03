@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import pty
 import shutil
 import subprocess
 import tempfile
@@ -42,8 +43,13 @@ if argv[:3] == ["container", "ls", "-a"]:
     raise SystemExit(0)
 if argv[:1] == ["start"]: raise SystemExit(state.get("start_status", 0))
 if argv[:1] == ["exec"]:
+    if "/bin/sh" in argv:
+        raise SystemExit(state.get("kill_status", 0))
     if state.get("exec_status", 0): raise SystemExit(state["exec_status"])
     if "pi" in argv and "--version" in argv: print("pi " + state.get("container_version", "0.99.1"))
+    elif "python3" in argv and "-" in argv and argv[argv.index("--user") + 1] != "root":
+        if state.get("clean_list_status", 0): raise SystemExit(state["clean_list_status"])
+        sys.stdout.write(state.get("clean_list", ""))
     elif "python3" in argv and "-" in argv:
         if state.get("process_check_status", 0): raise SystemExit(state["process_check_status"])
         checks = state.get("process_checks", [])
@@ -54,7 +60,7 @@ raise SystemExit(64)
 
 
 class CyoloCliTests(unittest.TestCase):
-    def run_cli(self, cwd, *args, state=None, extra_env=None, host_home=None, temp_dir=None, entry=None):
+    def run_cli(self, cwd, *args, state=None, extra_env=None, host_home=None, temp_dir=None, entry=None, stdin_text=None, tty=False):
         state = {"image": True, "container": True, "state": "running", **(state or {})}
         with tempfile.TemporaryDirectory(dir=temp_dir) as td:
             td = pathlib.Path(td); tools = td / "tools"; tools.mkdir()
@@ -77,7 +83,26 @@ class CyoloCliTests(unittest.TestCase):
             }; env.update(extra_env or {})
             (home / "app" / "claude-docker").mkdir(parents=True, exist_ok=True)
             (home / "app" / "codex-docker").mkdir(parents=True, exist_ok=True)
-            result = subprocess.run([str(entry or ENTRY), *args], cwd=cwd, env=env, text=True, capture_output=True)
+            master = slave = None
+            stdin_kwargs = {}
+            if tty:
+                # clean 要靠真实终端确认，用一个伪终端当 stdin。
+                master, slave = pty.openpty()
+                if stdin_text:
+                    os.write(master, stdin_text.encode())
+                stdin_kwargs["stdin"] = slave
+            elif stdin_text is not None:
+                stdin_kwargs["input"] = stdin_text
+            else:
+                stdin_kwargs["stdin"] = subprocess.DEVNULL
+            try:
+                result = subprocess.run(
+                    [str(entry or ENTRY), *args], cwd=cwd, env=env, text=True, capture_output=True, **stdin_kwargs
+                )
+            finally:
+                if slave is not None:
+                    os.close(slave)
+                    os.close(master)
             calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
             return result, calls
 
@@ -277,6 +302,62 @@ class CyoloCliTests(unittest.TestCase):
             self.assertEqual(compose.count("-f"), 2)
             self.assertIn(str(local), compose)
 
+    def test_clean_lists_processes_and_kills_all_after_confirmation(self):
+        listing = "111\t2026-11-02 08:09\t22 小时 4 分\t429\t1000000000\n222\t2026-10-29 01:44\t5 天 4 小时\t465\t1000000100\n"
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": listing}, stdin_text="yes\n", tty=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("111", result.stdout)
+        self.assertIn("429", result.stdout)
+        self.assertIn("2 个 Pi 进程", result.stdout)
+        self.assertIn("宿主侧 docker exec 客户端", result.stdout)
+        self.assertIn("终端 已断", result.stdout)
+        self.assertNotIn("#clients=", result.stdout)
+        # 清理完必须返回，不能再落到 exec pi 的分支。
+        self.assertFalse(any(c[:1] == ["exec"] and "-it" in c for c in calls))
+        kill = next(c for c in calls if c[:1] == ["exec"] and "/bin/sh" in c)
+        self.assertEqual(kill[kill.index("-c") + 1], 'kill -TERM "$@"')
+        self.assertEqual(kill[-2:], ["111", "222"])
+
+    def test_clean_cancel_kills_nothing(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": listing}, stdin_text="no\n", tty=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("已取消", result.stdout)
+        self.assertFalse(any("/bin/sh" in c for c in calls))
+
+    def test_clean_without_processes_skips_confirmation(self):
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": ""})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("没有 Pi 进程", result.stdout)
+        self.assertFalse(any("/bin/sh" in c for c in calls))
+
+    def test_clean_refuses_without_terminal(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": listing})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("不是终端", result.stderr)
+        self.assertFalse(any("/bin/sh" in c for c in calls))
+
+    def test_clean_rejects_arguments(self):
+        result, _ = self.run_cli(tempfile.gettempdir(), "clean", "all")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("不接受参数", result.stderr)
+
+    def test_clean_reports_missing_or_stopped_container(self):
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"container": False})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("找不到容器", result.stderr)
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"state": "exited"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("未在运行", result.stderr)
+        self.assertFalse(any(c[:1] == ["exec"] for c in calls))
+
+    def test_clean_reports_list_failure_without_killing(self):
+        result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list_status": 3})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("无法读取容器内进程列表", result.stderr)
+        self.assertFalse(any("/bin/sh" in c for c in calls))
+
     def test_deprecated_entries_warn_and_use_old_compose(self):
         for name in ("cc", "cx"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as td: result, calls = self.run_cli(td, name, "--help")
@@ -286,6 +367,27 @@ class CyoloCliTests(unittest.TestCase):
             self.assertTrue("claude_yolo_env" in old_exec or "codex_yolo_env" in old_exec)
             self.assertTrue(any("YOLO" in item or "dangerously" in item for item in old_exec))
             self.assertFalse(any(c[:1] == ["image"] for c in calls))
+
+
+class MatchPiClientsTests(unittest.TestCase):
+    """配对逻辑单独测，避免测试机上有真实会话时结果飘。"""
+
+    @staticmethod
+    def module():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("match_pi_clients", ROOT / "scripts" / "match_pi_clients.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return loaded
+
+    def test_classify_matches_by_start_time_with_tolerance(self):
+        match = self.module()
+        start = 1793606910.0
+        self.assertEqual(match.classify(start, [start - 3.5]), "在")
+        self.assertEqual(match.classify(start, []), "已断")
+        self.assertEqual(match.classify(start, [start - 3.5, start + 1]), "多个")
+        self.assertEqual(match.classify(start, [start - 60]), "已断")
+
 
 
 if __name__ == "__main__": unittest.main()
