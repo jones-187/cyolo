@@ -6,8 +6,9 @@ ARG HOST_GID=1000
 ARG HOST_HOME=/home/developer
 ARG PI_VERSION
 
+# wl-clipboard 提供 wl-paste，Pi 靠它从 WSLg 的 Wayland 剪贴板读 Windows 截图。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git openssh-client python3 python3-pip python3-venv sudo jq ripgrep \
+    ca-certificates curl git openssh-client python3 python3-pip python3-venv sudo jq ripgrep wl-clipboard \
     && rm -rf /var/lib/apt/lists/*
 
 RUN if getent group "${HOST_GID}" >/dev/null; then \

@@ -26,7 +26,7 @@ cyolo pi --allow-version-mismatch
 
 环境变量按名称自动传给本次 `docker exec`，不把值写入命令行或日志。身份、PATH、HOME、SHLVL、IPC、Pi 会话目录等运行时变量会过滤；多行值保持安全传递。宿主 Git 身份只通过项目配置生效，不修改全局 Git 或 SSH 配置。
 
-镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、redis、uv/uvx 和 Grafana MCP；Grafana uv 缓存使用持久 Docker volume。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
+镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、redis、uv/uvx、Grafana MCP 和 wl-clipboard；Grafana uv 缓存使用持久 Docker volume。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
 
 挂载关系如下：
 
@@ -35,6 +35,7 @@ cyolo pi --allow-version-mismatch
 | `$HOME/projects` | `$HOME/projects` | 读写 |
 | `/tmp` | `/tmp` | 读写 |
 | 可选的 Windows 盘符（默认不挂载，见下文） | 相同绝对路径 | 只读 |
+| 可选的 `/mnt/wslg`（仅 WSLg 宿主，见下文） | 相同绝对路径 | 只读 |
 | cyolo 项目根目录 | 相同绝对路径 | 读写 |
 | `$HOME/.pi`、`$HOME/.codex`、`$HOME/.m2` | 相同绝对路径 | 读写 |
 | `$HOME/.agents`、OpenCode 配置、itl-api 通道配置、禅道部署目录 | 相同绝对路径 | 只读 |
@@ -56,6 +57,28 @@ services:
 需要多块盘就加多行。入口只在创建容器时加载这个文件；它已加入 `.gitignore`，不会提交。改完重建容器。
 
 只读挂载阻止容器内修改和删除，但不会阻止读取，整个磁盘内容对容器可见。额外挂载不改变可启动目录白名单：仍然只能从 `$HOME/projects`、`/tmp` 或本仓库启动。
+
+在 WSL2 + WSLg 的宿主上，容器里的 Pi 还能直接粘贴 Windows 截图，按 `Alt+V` 即可。这需要两件事：镜像里有 `wl-paste`（Dockerfile 已经装上），以及把 WSLg 的 Wayland 服务暴露给容器。`/mnt/wslg` 只有 WSL 宿主才有，所以这组挂载和变量属于本地专用，写进同一个 `pi/docker-compose.override.yml`：
+
+```yaml
+services:
+  pi:
+    volumes:
+      - /mnt/wslg:/mnt/wslg:ro
+    environment:
+      WAYLAND_DISPLAY: wayland-0
+      XDG_RUNTIME_DIR: /mnt/wslg/runtime-dir
+```
+
+改完重建容器，再在容器里截图、按 `Alt+V`。`XDG_RUNTIME_DIR` 必须指向 `/mnt/wslg/runtime-dir`：容器内的 `/run/user/1000` 里没有 `wayland-0`，指过去会连不上。不用设 `DISPLAY`，读剪贴板不走 X11。
+
+容器内自查一条：
+
+```sh
+wl-paste --list-types
+```
+
+截图后应列出 `image/bmp`。WSLg 只把 Windows 图片转成 BMP（microsoft/wslg issue #833），Pi 会自己转成 PNG 再发给模型，不用额外处理。完整证据、已知限制和没采用的方案见 `docs/clipboard-paste.md`。
 
 创建或重建容器之前，入口会用 `docker compose config --format json` 解析挂载，逐个检查读写挂载的宿主目录：`$HOME` 下缺失的目录以宿主用户建好，不可写的直接拒绝创建容器并给出 `sudo chown` 命令；不在 `$HOME` 下的缺失路径不会自动创建，同样拒绝创建容器。判据是宿主用户能不能在目录里建文件，不是属主是否本人（`/tmp` 属主是 root 但可写）。原因是 Docker 在 bind 源路径缺失时会以 root 建一个空目录，容器用户随后写不进去，而且只有需要写该目录的工具有反应——itl-api 的登录 token 就因为写不进 `~/.cache/itl-api` 而失败，`token show` 这类只读命令看起来一切正常。因此入口额外需要宿主有 `python3`。
 
