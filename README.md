@@ -26,7 +26,7 @@ cyolo pi --allow-version-mismatch
 
 环境变量按名称自动传给本次 `docker exec`，不把值写入命令行或日志。身份、PATH、HOME、SHLVL、IPC、Pi 会话目录等运行时变量会过滤；多行值保持安全传递。宿主 Git 身份只通过项目配置生效，不修改全局 Git 或 SSH 配置。
 
-镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、redis、uv/uvx、Grafana MCP 和 wl-clipboard；Grafana uv 缓存使用持久 Docker volume。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
+镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、redis、uv/uvx、Grafana MCP、wl-clipboard 和 sshpass；Grafana uv 缓存使用持久 Docker volume。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
 
 挂载关系如下：
 
