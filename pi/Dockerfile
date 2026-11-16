@@ -6,8 +6,16 @@ ARG HOST_GID=1000
 ARG HOST_HOME=/home/developer
 ARG PI_VERSION
 
+# 构建期依赖全部走国内源：apt 用阿里云，npm 用 npmmirror，pip 和 uv 用阿里云 PyPI 镜像。
+# 宿主传入的代理照常生效（代理会按域名分流），但国内域名加入 NO_PROXY 直连：
+# 这样代理不可达时构建也不会失败，没有梯子也能构建完整镜像。
+# 基础镜像仍是 Docker Hub 的 node:24-bookworm，由 Docker 守护进程拉取；
+# 本机已有该镜像时不联网，换新机器时才需要拉一次。
 # wl-clipboard 提供 wl-paste，Pi 靠它从 WSLg 的 Wayland 剪贴板读 Windows 截图。
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN NO_PROXY="${NO_PROXY:+${NO_PROXY},}aliyun.com,npmmirror.com" \
+    && export NO_PROXY no_proxy="$NO_PROXY" \
+    && sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git openssh-client sshpass python3 python3-pip python3-venv sudo jq ripgrep wl-clipboard \
     && rm -rf /var/lib/apt/lists/*
 
@@ -32,11 +40,13 @@ ENV UV_TOOL_DIR=/opt/uv-tools \
 # 宿主挂载的 mysql-query-diagnostics 技能带 Redis 工具，它在函数内懒加载 import redis，
 # 所以镜像里要预先装好，不能依赖宿主的 Python 包。
 # 容器 Python 3.11.2 低于 3.11.3，redis 的 Requires-Dist 标记会自动带入 async_timeout。
-RUN test -n "${PI_VERSION}" \
-    && npm install --global "@earendil-works/pi-coding-agent@${PI_VERSION}" \
-    && python3 -m pip install --break-system-packages 'PyYAML>=5.4' 'sqlglot>=24.0' 'PyMySQL>=1.1' 'redis>=5.0' uv \
-    && uv tool install --python /usr/bin/python3 mcp-grafana \
-    && uvx --offline --python /usr/bin/python3 mcp-grafana --help >/dev/null \
+RUN NO_PROXY="${NO_PROXY:+${NO_PROXY},}aliyun.com,npmmirror.com" \
+    && export NO_PROXY no_proxy="$NO_PROXY" \
+    && test -n "${PI_VERSION}" \
+    && npm install --global --registry=https://registry.npmmirror.com "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+    && python3 -m pip install --break-system-packages --index-url https://mirrors.aliyun.com/pypi/simple 'PyYAML>=5.4' 'sqlglot>=24.0' 'PyMySQL>=1.1' 'redis>=5.0' uv \
+    && uv tool install --default-index https://mirrors.aliyun.com/pypi/simple --python /usr/bin/python3 mcp-grafana \
+    && uvx --offline --default-index https://mirrors.aliyun.com/pypi/simple --python /usr/bin/python3 mcp-grafana --help >/dev/null \
     && git config --system core.quotepath false \
     && git config --system core.editor vim
 
