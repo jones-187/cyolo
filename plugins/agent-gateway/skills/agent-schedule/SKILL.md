@@ -14,6 +14,16 @@ description: 通过宿主 cyolo-agent-gateway 预约、查询运行历史和日�
 - 容器里必须绕过代理，`curl` 一律加 `--noproxy '*'`。
 - 不要把 token 写进仓库、日志或回复里。
 
+## 增加通用要求或扩展能力
+
+- 本技能是固定的，只写网关接口和固定约束。需要增加工作的通用提示词或长期要求时，改任务工作目录下的 `AGENTS.md`，不要改本技能。
+- 查看工作目录：调用 `GET /v1/profiles` 取目标 profile 的 `cwd`，然后编辑 `<cwd>/AGENTS.md`。
+- `AGENTS.md` 放长期通用的约定：输出格式、上下文来源、只读范围、通知方式、禁止事项等。改动在下次任务启动时生效，不需要重装技能。
+- 单次任务专属要求写在创建任务的 `prompt` 里；prompt 只写当次目标、目标仓库路径和特殊限制，不要假设当前目录就是业务仓库。
+- 只有需要改网关接口或固定能力时，才修改 `plugins/agent-gateway/` 的代码、测试和文档，并重启网关、重新安装技能。
+- 推荐单独创建一个专用 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接拿业务代码仓库当任务工作目录；容器里路径相同。
+- 不要在 `AGENTS.md`、`description` 或 prompt 里写密钥、token、密码或生产查询结果。
+
 ## 调用示例
 
 ```sh
@@ -60,14 +70,6 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/cancel" \
 curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
   -H "Authorization: Bearer $TOKEN"
 ```
-
-## 专用工作目录与 AGENTS.md
-
-- 技能是固定的，不要把某个任务的专属要求写死在技能里。任务长期需要的输出格式、上下文来源、禁止事项、通知方式，写在工作目录的 `AGENTS.md`；Pi 启动时会读取当前目录及其父目录的 `AGENTS.md`。
-- 创建任务前，先调用 `GET /v1/profiles` 取要用的 profile 的 `cwd`，再读取 `<cwd>/AGENTS.md`；如果存在，把里面的长期约定纳入本次任务约束。任务运行时的当前目录就是这个 `cwd`，Pi 会自动读取该目录的 `AGENTS.md`；prompt 仍可写“按当前目录 `AGENTS.md` 约定”。
-- 推荐单独创建一个专用的 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接拿业务代码仓库当任务工作目录；容器里路径相同。
-- 任务 prompt 只写当次目标、目标仓库或路径和特殊限制。当前目录不是业务仓库时，要在 prompt 里写清楚目标仓库路径，不要假设当前目录就是仓库。
-- 不要在 `AGENTS.md`、`description` 或 prompt 里写密钥、token、密码或生产查询结果。
 
 ## 约束
 
