@@ -48,6 +48,10 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/disable" \
 # 取消：排队中移除，运行中停止；周期任务随后停用调度
 curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/cancel" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
+
+# 删除任务：运行中先取消并等待停止；删除后不可恢复
+curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ## 约束
@@ -59,6 +63,7 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/cancel" \
 - `GET /v1/tasks/<id>/log` 返回最近一次运行的 `stdout` 和 `stderr`，每路最多最后 200 行、最多 2 万字符，可能被截断时看 `truncated` 字段。任务还没运行过时返回 404 和 `no_run`。失败原因先看这里，不需要直接读宿主机 Dagu 目录。
 - `disable` 只支持周期任务；对一次性任务返回 409 `not_supported`。
 - 对一次性任务执行 `cancel` 只取消这一次运行，不会停用共享的 `agent-once`，不影响其他一次性任务。
+- 删除任务用 `DELETE /v1/tasks/<id>`。运行中返回 409 `task_active`，需要先取消并等待停止。一次性任务只删除自己的运行记录，不影响其他一次性任务；周期任务会删除调度、全部运行记录和它自己的 DAG。删除后 prompt 和索引也会清理，不可恢复。
 - 周期任务进入 `disabled` 或 `cancelled` 后不会再被定时调度；历史仍保留在 Dagu 里。对周期任务执行 `cancel` 会停止当前运行、排队中的运行，并停用调度。
 
 ## 运维互斥

@@ -22,6 +22,8 @@ class FakeDagu(DaguClient):
         self.suspended = []
         self.stopped = []
         self.dequeued = []
+        self.deleted_runs = []
+        self.deleted_dags = []
         self.latest_runs = {}
         self.step_logs = {}
         self.fail_create = False
@@ -72,6 +74,16 @@ class FakeDagu(DaguClient):
 
     def dequeue_run(self, name, run_id):
         self.dequeued.append((name, run_id))
+
+    def delete_run(self, name, run_id):
+        self.deleted_runs.append((name, run_id))
+        self.runs.pop((name, run_id), None)
+
+    def delete_dag(self, name):
+        if name not in self.dags:
+            raise DaguError("not found", 404, "not_found")
+        del self.dags[name]
+        self.deleted_dags.append(name)
 
     def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
         return self.step_logs.get((name, run_id, step, stream), "")
@@ -266,6 +278,94 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.dequeued, [(view["dag_name"], "run-queued")])
         self.assertEqual(self.dagu.stopped, [])
         self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+
+    def test_delete_once_task_deletes_only_its_run_and_keeps_shared_dag(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        self.dagu.runs[("agent-once", view["run_id"])] = {"statusLabel": "succeeded"}
+        result = self.gateway.delete_task(view["id"])
+        self.assertEqual(result, {"id": view["id"], "deleted": True})
+        self.assertEqual(self.dagu.deleted_runs, [("agent-once", view["run_id"])])
+        self.assertEqual(self.dagu.deleted_dags, [])
+        self.assertIn("agent-once", self.dagu.dags)
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        self.assertFalse(prompt_file.exists())
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task(view["id"])
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.gateway.list_tasks(), [])
+
+    def test_delete_running_once_task_is_rejected(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        self.dagu.runs[("agent-once", view["run_id"])] = {"statusLabel": "running"}
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.delete_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "task_active")
+        self.assertEqual(self.dagu.deleted_runs, [])
+        self.assertEqual(self.dagu.deleted_dags, [])
+        self.assertIsNotNone(self.gateway.get_task(view["id"]))
+
+    def test_delete_periodic_task_deletes_runs_and_dag(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"},
+            {"dagRunId": "run-2", "statusLabel": "failed"},
+        ]
+        result = self.gateway.delete_task(view["id"])
+        self.assertEqual(result, {"id": view["id"], "deleted": True})
+        self.assertEqual(self.dagu.suspended, [(dag_name, True)])
+        self.assertEqual(
+            self.dagu.deleted_runs,
+            [(dag_name, "run-1"), (dag_name, "run-2")],
+        )
+        self.assertEqual(self.dagu.deleted_dags, [dag_name])
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        self.assertFalse(prompt_file.exists())
+        self.assertEqual(self.gateway.list_tasks(), [])
+
+    def test_delete_periodic_task_with_active_run_is_rejected(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-active", "statusLabel": "running"}
+        ]
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.delete_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "task_active")
+        self.assertEqual(self.dagu.deleted_runs, [])
+        self.assertEqual(self.dagu.deleted_dags, [])
+        self.assertIsNotNone(self.gateway.get_task(view["id"]))
+
+    def test_delete_legacy_once_task_deletes_run_and_own_dag(self):
+        task_id = "legacydelete"
+        dag_name = f"agent-once-{task_id}"
+        run_id = f"{task_id}-r1"
+        self.gateway.store.tasks[task_id] = {
+            "id": task_id,
+            "dag_name": dag_name,
+            "profile": "pi-default",
+            "state": "running",
+            "run_id": run_id,
+            "created_at": "2026-12-21T00:00:00+00:00",
+            "updated_at": "2026-12-21T00:00:00+00:00",
+        }
+        self.dagu.dags[dag_name] = "spec"
+        self.dagu.runs[(dag_name, run_id)] = {"statusLabel": "succeeded"}
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{task_id}.txt"
+        prompt_file.write_text("legacy", encoding="utf-8")
+        result = self.gateway.delete_task(task_id)
+        self.assertEqual(result, {"id": task_id, "deleted": True})
+        self.assertEqual(self.dagu.deleted_runs, [(dag_name, run_id)])
+        self.assertEqual(self.dagu.deleted_dags, [dag_name])
+        self.assertFalse(prompt_file.exists())
+        self.assertNotIn(task_id, self.gateway.store.tasks)
+
+    def test_delete_unknown_task_returns_404(self):
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.delete_task("missing123")
+        self.assertEqual(ctx.exception.status, 404)
 
     def test_get_task_log_returns_latest_run_outputs(self):
         view = self.gateway.create_task({"prompt": "hi"})

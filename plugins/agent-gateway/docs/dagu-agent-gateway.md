@@ -1,6 +1,6 @@
 # Dagu 受限调度网关
 
-宿主机跑 Dagu 管调度和运行历史。外层是 `cyolo-agent-gateway`，只给容器里的 `pi` 提供一次性或周期任务预约。容器不挂 Docker socket，也不持有 Dagu API key。
+宿主机跑 Dagu 管调度和运行历史。外层是 `cyolo-agent-gateway`，只给容器里的 `pi` 提供一次性或周期任务预约、状态和日志查询、停用、取消与删除。容器不挂 Docker socket，也不持有 Dagu API key。
 
 ## 已核实环境
 
@@ -44,6 +44,7 @@
 | `GET` | `/v1/tasks` | 列表，合并网关索引和 Dagu 运行状态 |
 | `GET` | `/v1/tasks/{id}` | 详情 |
 | `GET` | `/v1/tasks/{id}/log` | 查询最近一次运行的 `stdout` / `stderr`，失败时查看原因 |
+| `DELETE` | `/v1/tasks/{id}` | 删除任务；运行中返回 409，需先取消 |
 | `POST` | `/v1/tasks/{id}/disable` | 仅周期任务：调 Dagu `suspend`，状态标 `disabled`；一次性任务返回 409 `not_supported` |
 | `POST` | `/v1/tasks/{id}/cancel` | 运行中 `stop`，排队中 `dequeue`；周期任务随后 `suspend`，一次性任务不影响共享 DAG |
 
@@ -55,6 +56,7 @@
 - 周期任务的 `state` 在 `scheduled`、`disabled`、`cancelled` 之间变化；某次运行失败只反映在 `run_status`，不会停掉调度。
 - 一次性任务的 DAG 定义只有 `agent-once` 一个；旧版本创建的 `agent-once-<id>` 任务仍可查询、取消和看日志，但不影响新任务。
 - 一次性任务取消只停止或移除本次运行，不会对共享 `agent-once` 执行 `suspend`。
+- 删除任务：`DELETE /v1/tasks/{id}`。运行中返回 409 `task_active`，需要先取消并等待运行停止。一次性任务只删除自己的运行记录，共享的 `agent-once` 和其他一次性任务不受影响；旧的 `agent-once-<id>` 会删除自己的运行记录和旧 DAG。周期任务停用调度，删除全部运行记录和 `agent-cron-<id>` DAG。删除同时清理 prompt 文件和任务索引，不可恢复。
 - 列表和详情包含 `kind`（`once` 或 `periodic`）、`schedule`（一次性任务为 `null`）、`run_id` 和最近一次的 `run_status`。
 - 失败状态是 `failed`，不自动重试。
 - `GET /v1/tasks/{id}/log` 通过 Dagu API 读取步骤 `wake_pi` 最近一次运行的日志：`stdout` 和 `stderr` 各自最多最后 200 行、最多 2 万字符；`truncated` 标记是否截断；没有运行记录返回 404 `no_run`。
@@ -131,6 +133,8 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 触发：`POST /api/v1/dags/{fileName}/start`，支持 `dagRunId`、`singleton`、`labels`。
 - 运行详情：`GET /api/v1/dag-runs/{name}/{runId}`；步骤日志：`.../steps/{step}/log?stream=stdout`。
 - 排队取消：`GET /api/v1/dag-runs/{name}/{runId}/dequeue`（接口方法就是 GET）。
+- 删除运行：`DELETE /api/v1/dag-runs/{name}/{runId}`，成功返回 204；删除不存在的运行也返回 204。
+- 删除 DAG：`DELETE /api/v1/dags/{fileName}`，成功返回 204，不会自动删除该 DAG 的运行记录。
 - API 的 DAG 名约束为 `^[a-zA-Z0-9_-]+$`。
 
 ## 冒烟记录（2026-12-21）
@@ -143,7 +147,8 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 调 `disable` 返回 `disabled`，Dagu `suspended=true`；再次 `disable` 仍成功。运行历史仍可查，最新状态 `succeeded`。
 - 网关没有重新触发接口，尝试 `/v1/tasks/{id}/start` 返回 404。
 - 容器内访问网关：健康检查 200，无 token 创建任务返回 401，带 token 列表返回 200。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 26 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 32 项通过。
+- 删除接口：临时 Dagu 实例验证，运行中删除返回 409；一次性任务删除后运行 404，共享 `agent-once` 仍在；周期任务删除后运行和 DAG 都 404。
 
 ## 尚未完成
 

@@ -54,6 +54,12 @@ class DaguClient:
     def dequeue_run(self, name, run_id):
         raise NotImplementedError
 
+    def delete_run(self, name, run_id):
+        raise NotImplementedError
+
+    def delete_dag(self, name):
+        raise NotImplementedError
+
     def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
         raise NotImplementedError
 
@@ -162,6 +168,14 @@ class RestDaguClient(DaguClient):
     def dequeue_run(self, name, run_id):
         # Dagu 的 dequeue 接口使用 GET。
         self._request("GET", f"/dag-runs/{name}/{run_id}/dequeue")
+
+    def delete_run(self, name, run_id):
+        # Dagu 删除运行记录返回 204，删除不存在的运行也返回 204。
+        self._request("DELETE", f"/dag-runs/{name}/{run_id}")
+
+    def delete_dag(self, name):
+        # Dagu 删除 DAG 定义返回 204，不会自动删除它的运行记录。
+        self._request("DELETE", f"/dags/{name}")
 
     def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
         query = urllib.parse.urlencode({"stream": stream, "tail": int(tail)})

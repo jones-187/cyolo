@@ -31,9 +31,11 @@
 
 3. 本地 `pi/docker-compose.override.yml` 只需要 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`。网关 token 由宿主入口读入环境变量，再复用核心透传逻辑带进容器，不挂载文件。
 
-## 查看失败原因
+## 查看失败原因与删除
 
 网关提供 `GET /v1/tasks/{id}/log`，通过 Dagu API 返回最近一次运行的 `stdout` 和 `stderr`。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
+
+删除任务用 `DELETE /v1/tasks/{id}`。运行中的任务需要先取消；一次性任务只删除本次运行，周期任务删除自己的全部运行记录和 DAG，同时清理 prompt 和索引。
 
 本地专用挂载只写 `pi/docker-compose.override.yml`；只读挂载最小目录，不要挂包含密码和 API key 的整个 Dagu 状态目录，也不要挂 `~/.config/cyolo/env`。规则见 `docs/dagu-agent-gateway.md` 的「本地挂载规则」。
 

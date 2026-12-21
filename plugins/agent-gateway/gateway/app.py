@@ -379,6 +379,77 @@ class Gateway:
         run_status, dagu_error = self._refresh(task)
         return self._view(task, run_status, dagu_error)
 
+    def _delete_task_runs(self, task):
+        kind = self._kind(task)
+        dag_name = task["dag_name"]
+        if kind == "once":
+            run_id = task.get("run_id")
+            if run_id:
+                try:
+                    run = self.dagu.get_run(dag_name, run_id)
+                except DaguError as exc:
+                    if exc.status != 404:
+                        raise GatewayError(502, "dagu_error", "读取 Dagu 运行状态失败") from exc
+                else:
+                    if self._run_status_label(run) in ACTIVE_RUN_STATUSES:
+                        raise GatewayError(409, "task_active", "任务正在运行，请先取消")
+                try:
+                    self.dagu.delete_run(dag_name, run_id)
+                except DaguError as exc:
+                    if exc.status != 404:
+                        raise GatewayError(502, "dagu_error", "删除 Dagu 运行记录失败") from exc
+            elif task["state"] in ("triggered", "running"):
+                raise GatewayError(409, "task_active", "任务正在运行，请先取消")
+            if dag_name != ONCE_DAG_NAME:
+                try:
+                    self.dagu.delete_dag(dag_name)
+                except DaguError as exc:
+                    if exc.status != 404:
+                        raise GatewayError(502, "dagu_error", "删除 Dagu DAG 失败") from exc
+            return
+
+        try:
+            runs = self.dagu.list_runs(dag_name, limit=10000)
+        except DaguError as exc:
+            if exc.status == 404:
+                runs = []
+            else:
+                raise GatewayError(502, "dagu_error", "读取 Dagu 运行列表失败") from exc
+        for run in runs:
+            if self._run_status_label(run) in ACTIVE_RUN_STATUSES:
+                raise GatewayError(409, "task_active", "任务正在运行，请先取消")
+        try:
+            self.dagu.set_suspend(dag_name, True)
+        except DaguError as exc:
+            if exc.status != 404:
+                raise GatewayError(502, "dagu_error", "停用 Dagu 调度失败") from exc
+        for run in runs:
+            run_id = run.get("dagRunId") or run.get("run_id")
+            if not run_id:
+                continue
+            try:
+                self.dagu.delete_run(dag_name, run_id)
+            except DaguError as exc:
+                if exc.status != 404:
+                    raise GatewayError(502, "dagu_error", "删除 Dagu 运行记录失败") from exc
+        try:
+            self.dagu.delete_dag(dag_name)
+        except DaguError as exc:
+            if exc.status != 404:
+                raise GatewayError(502, "dagu_error", "删除 Dagu DAG 失败") from exc
+
+    def delete_task(self, task_id):
+        task = self._get_task(task_id)
+        self._delete_task_runs(task)
+        prompt_path = self.prompts_dir / f"{task_id}.txt"
+        try:
+            prompt_path.unlink()
+        except FileNotFoundError:
+            pass
+        self.store.tasks.pop(task_id, None)
+        self.store.save()
+        return {"id": task_id, "deleted": True}
+
     def cancel_task(self, task_id):
         task = self._get_task(task_id)
         if task["state"] == "cancelled":
