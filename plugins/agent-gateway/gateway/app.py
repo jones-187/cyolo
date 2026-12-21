@@ -350,6 +350,8 @@ class Gateway:
                 )
             else:
                 self.dagu.create_dag(dag_name, spec)
+                # Dagu 可能保留已删除同名 DAG 的暂停状态，创建后显式恢复调度。
+                self.dagu.set_suspend(dag_name, False)
                 returned = None
         except DaguError as exc:
             task["state"] = "failed"

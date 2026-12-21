@@ -66,6 +66,7 @@
 - 一次性任务的 DAG 定义只有 `agent-once` 一个；旧版本创建的 `agent-once-<id>` 任务仍可查询、取消和看日志，但不影响新任务。
 - 一次性任务取消只停止或移除本次运行，不会对共享 `agent-once` 执行 `suspend`。
 - 删除任务：`DELETE /v1/tasks/{id}`。运行中返回 409 `task_active`，需要先取消并等待运行停止。一次性任务只删除自己的运行记录，共享的 `agent-once` 和其他一次性任务不受影响；旧的 `agent-once-<id>` 会删除自己的运行记录和旧 DAG。周期任务停用调度，删除全部运行记录和它自己的周期 DAG。删除同时清理 prompt 文件和任务索引，不可恢复。
+- 删除周期任务后，如果再用同一个 `slug` 创建新任务，网关会在创建 DAG 后显式设置 `suspend: false`，解除 Dagu 可能保留的同名 DAG 暂停状态。
 - 列表和详情包含 `name`、`slug`、`description`、`kind`（`once` 或 `periodic`）、`schedule`（一次性任务为 `null`）、`run_id` 和最近一次的 `run_status`。
 - 失败状态是 `failed`，不自动重试。
 - `GET /v1/tasks/{id}/runs` 返回 `task_id`、`kind`、`runs` 和 `next_cursor`。每个运行包含 `run_id`、`run_status`、`started_at`、`finished_at`。周期任务按 Dagu 的顺序返回历史运行，最新在前；`limit` 控制每页数量，`next_cursor` 非空时把它作为 `cursor` 查询下一页。一次性任务只有一次运行，接口只返回它自己的那一条，不会带出共享 `agent-once` 的其他运行。
@@ -161,8 +162,9 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 专用工作目录：`$HOME/projects/agent-tasks` 已创建 `AGENTS.md`，`pi-default` 的 cwd 指向该目录。
 - Profile 接口：`GET /v1/profiles` 需要认证；返回 `pi-default` 的模板和工作目录，不返回密钥或其他配置；已验证宿主机网关返回当前专用工作目录。
 - 手动触发接口：临时周期任务验证 `POST /v1/tasks/{id}/run` 返回新 `run_id`，任务状态保持 `scheduled`，实际运行成功并可用 `/log?run_id=` 读取；清理后临时任务和 DAG 已删除。
+- 暂停状态修复：删除并重建同名 slug 的周期任务后，Dagu `suspended` 为 `false`；当前 `agent-cron-laser-pilot-dirty` 已恢复调度，临时 `suspend-smoke` 验证后已清理。
 - 网关调用 Dagu 的删除和运行列表接口已核实：删除 DAG 不会自动删除其运行记录；周期任务删除时先分页收集全部运行并删除。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 48 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 49 项通过。
 
 ## 当前状态与待验证
 

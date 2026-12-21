@@ -368,7 +368,7 @@ class GatewayTest(unittest.TestCase):
             self.dagu.started,
             [("agent-cron-daily-check", "manual-run-1", None, False)],
         )
-        self.assertEqual(self.dagu.suspended, [])
+        self.assertEqual(self.dagu.suspended, [(triggered["dag_name"], False)])
         self.assertEqual(self.gateway.get_task(view["id"])["schedule"], "0 9 * * *")
 
     def test_run_once_task_is_rejected(self):
@@ -384,11 +384,19 @@ class GatewayTest(unittest.TestCase):
             self.gateway.run_task("no-such-task")
         self.assertEqual(ctx.exception.status, 404)
 
+    def test_recreated_periodic_slug_clears_dagu_suspension(self):
+        payload = {"prompt": "hi", "slug": "same-slug", "schedule": "0 9 * * *"}
+        first = self.gateway.create_task(payload)
+        self.gateway.delete_task(first["id"])
+        second = self.gateway.create_task(payload)
+        self.assertEqual(second["dag_name"], first["dag_name"])
+        self.assertEqual(self.dagu.suspended[-1], (second["dag_name"], False))
+
     def test_periodic_disable_suspends_and_keeps_history(self):
         view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
         disabled = self.gateway.disable_task(view["id"])
         self.assertEqual(disabled["state"], "disabled")
-        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], False), (view["dag_name"], True)])
         again = self.gateway.disable_task(view["id"])
         self.assertEqual(again["state"], "disabled")
 
@@ -400,7 +408,7 @@ class GatewayTest(unittest.TestCase):
         cancelled = self.gateway.cancel_task(view["id"])
         self.assertEqual(cancelled["state"], "cancelled")
         self.assertEqual(self.dagu.stopped, [(view["dag_name"], "run-active")])
-        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], False), (view["dag_name"], True)])
 
     def test_periodic_cancel_queued_latest_run_dequeues(self):
         view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
@@ -411,7 +419,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(cancelled["state"], "cancelled")
         self.assertEqual(self.dagu.dequeued, [(view["dag_name"], "run-queued")])
         self.assertEqual(self.dagu.stopped, [])
-        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], False), (view["dag_name"], True)])
 
     def test_delete_once_task_deletes_only_its_run_and_keeps_shared_dag(self):
         view = self.gateway.create_task({"prompt": "hi"})
@@ -448,7 +456,7 @@ class GatewayTest(unittest.TestCase):
         ]
         result = self.gateway.delete_task(view["id"])
         self.assertEqual(result, {"id": view["id"], "deleted": True})
-        self.assertEqual(self.dagu.suspended, [(dag_name, True)])
+        self.assertEqual(self.dagu.suspended, [(dag_name, False), (dag_name, True)])
         self.assertEqual(
             self.dagu.deleted_runs,
             [(dag_name, "run-1"), (dag_name, "run-2")],
@@ -649,7 +657,7 @@ class GatewayTest(unittest.TestCase):
         task_id = view["id"]
         disabled = self.gateway.disable_task(task_id)
         self.assertEqual(disabled["state"], "disabled")
-        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], False), (view["dag_name"], True)])
         again = self.gateway.disable_task(task_id)
         self.assertEqual(again["state"], "disabled")
         self.dagu.runs[(view["dag_name"], "run-1")] = {"statusLabel": "succeeded"}
