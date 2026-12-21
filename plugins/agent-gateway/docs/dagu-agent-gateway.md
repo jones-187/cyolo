@@ -22,7 +22,7 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `状态目录/dagu/config.yaml` | Dagu 配置：监听地址、内置认证、队列 `agent`（`max_concurrency: 1`） |
+| `状态目录/dagu/config.yaml` | Dagu 配置：监听地址、内置认证；网关走 `/start`，不依赖队列限流 |
 | `状态目录/dagu/admin-password.txt` | Dagu 管理员初始密码（`0600`） |
 | `~/.config/cyolo/env` | 宿主共享环境文件：静态密钥、ITL 密钥和代理当前快照，按注释块分区（`0600`）；`~/.bashrc` 和 Dagu `dotenv` 都读它 |
 | `状态目录/cyolo-agent-gateway/config.json` | 网关配置（`0600`） |
@@ -49,7 +49,7 @@
 
 `profile` 初版只有 `pi-default`。
 
-- 不传 `schedule`：创建一次性任务。所有一次性任务复用固定 DAG `agent-once`，每次以唯一 `dagRunId` 通过 `POST /v1/dags/agent-once/start`（`singleton: false`）触发；模板用运行环境里的 `DAG_RUN_ID` 从 `prompts/<run_id>.txt` 读取 prompt。任务状态经 `triggered` 进入 `running` / `succeeded` / `failed`。队列并发仍为 1，多个一次性运行按排队顺序执行。
+- 不传 `schedule`：创建一次性任务。所有一次性任务复用固定 DAG `agent-once`，每次以唯一 `dagRunId` 通过 `POST /v1/dags/agent-once/start`（`singleton: false`）触发；模板用运行环境里的 `DAG_RUN_ID` 从 `prompts/<run_id>.txt` 读取 prompt。任务状态经 `triggered` 进入 `running` / `succeeded` / `failed`。`/start` 直接启动运行，多个一次性运行并行执行，不排队，也不受 Dagu 队列 `max_concurrency` 限制。
 - 传 `schedule`：创建周期任务 `agent-cron-<id>`，DAG YAML 带顶层 `schedule` 字段，由 Dagu 调度器按 cron 时间触发。创建时不立即触发，任务状态是 `scheduled`。
 - `schedule` 只接受 5 段数字 cron：分钟、小时、日期、月份、星期。支持 `*`、列表、范围和步长；星期范围是 0-6（0 是周日）；不支持 `@daily`、英文月份或星期名。校验失败返回 400。时区使用宿主系统时区。
 - 周期任务的 `state` 在 `scheduled`、`disabled`、`cancelled` 之间变化；某次运行失败只反映在 `run_status`，不会停掉调度。

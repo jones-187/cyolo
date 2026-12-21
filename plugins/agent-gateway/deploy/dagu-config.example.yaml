@@ -11,6 +11,7 @@ auth:
       username: admin
       # 实际密码文件权限 0600，不放仓库。
       password_file: /path/to/state/dagu/admin-password.txt
+# 网关调用 /start 直接启动运行，不走 enqueue；下面的队列限流不影响网关并发。
 queues:
   enabled: true
   config:
