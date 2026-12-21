@@ -146,11 +146,10 @@ class RestDaguClient(DaguClient):
             {"suspend": bool(suspend)},
         )
 
-    def start_dag(self, name, dag_run_id, labels=None, singleton=True):
-        body = {
-            "dagRunId": dag_run_id,
-            "singleton": bool(singleton),
-        }
+    def start_dag(self, name, dag_run_id=None, labels=None, singleton=True):
+        body = {"singleton": bool(singleton)}
+        if dag_run_id is not None:
+            body["dagRunId"] = dag_run_id
         if labels:
             body["labels"] = list(labels)
         _, payload = self._request("POST", f"/dags/{name}/start", body)

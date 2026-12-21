@@ -133,6 +133,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._read_json_body()
                     self._send_json(200, self.server.gateway.cancel_task(task_id))
                     return
+                if method == "POST" and action == "run":
+                    self._read_json_body()
+                    self._send_json(200, self.server.gateway.run_task(task_id))
+                    return
                 if method == "GET" and action == "log":
                     run_id_values = query.get("run_id")
                     run_id = run_id_values[0] if run_id_values else None

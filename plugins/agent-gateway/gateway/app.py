@@ -615,6 +615,27 @@ class Gateway:
         self.store.save()
         return {"id": task_id, "deleted": True}
 
+    def run_task(self, task_id):
+        task = self._get_task(task_id)
+        if self._kind(task) != "periodic":
+            raise GatewayError(409, "not_supported", "只有周期任务支持立即执行一次")
+        try:
+            run_id = self.dagu.start_dag(task["dag_name"], None, singleton=False)
+        except DaguError as exc:
+            raise GatewayError(502, "dagu_error", "触发 Dagu 任务失败") from exc
+        if not run_id:
+            raise GatewayError(502, "dagu_error", "触发 Dagu 任务失败")
+        task["run_id"] = run_id
+        task["updated_at"] = _now()
+        self.store.save()
+        run_status = None
+        try:
+            run = self.dagu.get_run(task["dag_name"], run_id)
+            run_status = self._run_status_label(run)
+        except DaguError:
+            pass
+        return self._view(task, run_status)
+
     def cancel_task(self, task_id):
         task = self._get_task(task_id)
         if task["state"] == "cancelled":

@@ -52,7 +52,7 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 ## 查看失败原因与删除
 
-网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
+网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。周期任务可用 `POST /v1/tasks/{id}/run` 立即触发一次，不改调度状态。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
 
 删除任务用 `DELETE /v1/tasks/{id}`。运行中的任务需要先取消；一次性任务只删除本次运行，周期任务删除自己的全部运行记录和 DAG，同时清理 prompt 和索引。接口和字段说明见 `docs/dagu-agent-gateway.md`。
 

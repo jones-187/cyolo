@@ -63,6 +63,8 @@ class FakeDagu(DaguClient):
     def start_dag(self, name, dag_run_id, labels=None, singleton=True):
         if self.fail_start:
             raise DaguError("boom", 500, "internal_error")
+        if dag_run_id is None:
+            dag_run_id = f"manual-run-{len(self.started) + 1}"
         self.started.append((name, dag_run_id, labels, singleton))
         self.runs[(name, dag_run_id)] = {"statusLabel": "queued"}
         return dag_run_id
@@ -352,6 +354,35 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(failed["run_id"], "run-2")
         self.assertEqual(failed["run_status"], "failed")
         self.assertEqual(self.dagu.started, [])
+
+    def test_run_periodic_task_triggers_once_and_keeps_schedule(self):
+        view = self.gateway.create_task(
+            {"prompt": "hi", "slug": "daily-check", "schedule": "0 9 * * *"}
+        )
+        triggered = self.gateway.run_task(view["id"])
+        self.assertEqual(triggered["state"], "scheduled")
+        self.assertEqual(triggered["dag_name"], "agent-cron-daily-check")
+        self.assertEqual(triggered["run_id"], "manual-run-1")
+        self.assertEqual(triggered["run_status"], "queued")
+        self.assertEqual(
+            self.dagu.started,
+            [("agent-cron-daily-check", "manual-run-1", None, False)],
+        )
+        self.assertEqual(self.dagu.suspended, [])
+        self.assertEqual(self.gateway.get_task(view["id"])["schedule"], "0 9 * * *")
+
+    def test_run_once_task_is_rejected(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.run_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "not_supported")
+        self.assertEqual(len(self.dagu.started), 1)
+
+    def test_run_unknown_task_returns_404(self):
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.run_task("no-such-task")
+        self.assertEqual(ctx.exception.status, 404)
 
     def test_periodic_disable_suspends_and_keeps_history(self):
         view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
@@ -731,6 +762,20 @@ class ProfilesHttpTest(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, json.load(exc)
 
+    def _post(self, path, token=None, body=None):
+        data = json.dumps(body if body is not None else {}).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        request = urllib.request.Request(
+            self.base + path, data=data, method="POST", headers=headers
+        )
+        try:
+            with self.opener.open(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+
     def test_profiles_requires_auth_and_returns_profile_workdir(self):
         status, _ = self._get("/v1/profiles")
         self.assertEqual(status, 401)
@@ -748,6 +793,17 @@ class ProfilesHttpTest(unittest.TestCase):
                 ]
             },
         )
+
+    def test_run_endpoint_triggers_periodic_task(self):
+        view = self.gateway.create_task(
+            {"prompt": "hi", "slug": "manual-check", "schedule": "0 9 * * *"}
+        )
+        status, payload = self._post(f"/v1/tasks/{view['id']}/run", "test-token", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["dag_name"], "agent-cron-manual-check")
+        self.assertEqual(payload["run_id"], "manual-run-1")
+        status, _ = self._post(f"/v1/tasks/{view['id']}/run", None, {})
+        self.assertEqual(status, 401)
 
     def test_template_rejects_bad_placeholder(self):
         with self.assertRaises(TemplateError):
