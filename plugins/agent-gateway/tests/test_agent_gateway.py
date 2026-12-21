@@ -90,6 +90,7 @@ class GatewayTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self.config = make_config(self.root)
+        Path(self.config["dagu_env_file"]).write_text("EXAMPLE_KEY='fake'\n", encoding="utf-8")
         self.dagu = FakeDagu()
         self.gateway = Gateway(self.config, self.dagu)
 
@@ -119,6 +120,14 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), prompt)
         mode = stat.S_IMODE(prompt_file.stat().st_mode)
         self.assertEqual(mode, 0o600)
+
+    def test_create_task_rejects_missing_env_file(self):
+        Path(self.config["dagu_env_file"]).unlink()
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task({"prompt": "hello"})
+        self.assertEqual(ctx.exception.status, 500)
+        self.assertEqual(ctx.exception.code, "env_file_unavailable")
+        self.assertEqual(self.dagu.created, [])
 
     def test_create_periodic_task_uses_cron_prefix_and_schedule(self):
         schedule = "0 9 * * 1-5"

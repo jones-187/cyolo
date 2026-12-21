@@ -35,7 +35,7 @@
 
 网关提供 `GET /v1/tasks/{id}/log`，通过 Dagu API 返回最近一次运行的 `stdout` 和 `stderr`。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
 
-本地专用挂载只写 `pi/docker-compose.override.yml`；只读挂载最小目录，不要挂包含 `dagu.env`、密码和 API key 的整个 Dagu 状态目录。规则见 `docs/dagu-agent-gateway.md` 的「本地挂载规则」。
+本地专用挂载只写 `pi/docker-compose.override.yml`；只读挂载最小目录，不要挂包含密码和 API key 的整个 Dagu 状态目录，也不要挂 `~/.config/cyolo/env`。规则见 `docs/dagu-agent-gateway.md` 的「本地挂载规则」。
 
 ## 注意
 

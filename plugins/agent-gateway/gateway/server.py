@@ -164,7 +164,7 @@ def load_config(path):
     )
     config.setdefault(
         "dagu_env_file",
-        str(Path.home() / ".local" / "state" / "dagu" / "dagu.env"),
+        str(Path.home() / ".config" / "cyolo" / "env"),
     )
     return config
 

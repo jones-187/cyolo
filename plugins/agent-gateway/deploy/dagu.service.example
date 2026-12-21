@@ -10,9 +10,8 @@ Group=YOUR_USER
 WorkingDirectory=/path/to/state/dagu
 Environment="DAGU_HOME=/path/to/state/dagu"
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
-# 把 YOUR_USER 和 /path/to/state 换成实际值；%h 由 systemd 解析为 User 的家目录。
-# 实际文件权限 0600，包含 NEWAPI_API_KEY、QYAPI_MCP_APIKEY 和宿主代理变量。
-EnvironmentFile=/path/to/state/dagu/dagu.env
+# 密钥和代理放在 ~/.config/cyolo/env（0600），由 DAG 模板的 dotenv 读取；
+# Dagu 进程本身不需要这些变量，不要在 unit 里写密钥。
 ExecStart=/usr/local/bin/dagu start-all --dagu-home /path/to/state/dagu
 Restart=always
 RestartSec=10

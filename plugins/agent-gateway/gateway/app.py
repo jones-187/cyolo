@@ -232,6 +232,9 @@ class Gateway:
         profile = (self.config.get("profiles") or {}).get(profile_name)
         if profile is None:
             raise GatewayError(400, "bad_request", "未知 profile")
+        env_file = Path(self.config["dagu_env_file"])
+        if not env_file.is_file() or not os.access(env_file, os.R_OK):
+            raise GatewayError(500, "env_file_unavailable", "Dagu 环境文件不存在或不可读")
 
         task_id = secrets.token_hex(6)
         kind = "periodic" if schedule is not None else "once"

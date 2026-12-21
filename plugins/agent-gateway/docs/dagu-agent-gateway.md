@@ -24,7 +24,7 @@
 | --- | --- |
 | `状态目录/dagu/config.yaml` | Dagu 配置：监听地址、内置认证、队列 `agent`（`max_concurrency: 1`） |
 | `状态目录/dagu/admin-password.txt` | Dagu 管理员初始密码（`0600`） |
-| `状态目录/dagu/dagu.env` | systemd 用环境文件：模型 key、企微 MCP key、宿主代理变量（`0600`） |
+| `~/.config/cyolo/env` | 宿主共享环境文件：静态密钥、ITL 密钥和代理当前快照，按注释块分区（`0600`）；`~/.bashrc` 和 Dagu `dotenv` 都读它 |
 | `状态目录/cyolo-agent-gateway/config.json` | 网关配置（`0600`） |
 | `状态目录/cyolo-agent-gateway/token` | 容器调网关的 Bearer token（`0600`），宿主入口读取后按环境变量透传，不挂载 |
 | `状态目录/cyolo-agent-gateway/dagu-api-key` | 网关调 Dagu 的 API key（`0600`，服务账号 `agent-gateway`，只允许 `rest_api`） |
@@ -59,7 +59,8 @@
 
 ## 安全防线
 
-- Dagu 执行步骤时会清空宿主环境变量，只传递 DAG 和步骤显式声明的变量。模板用顶层 `dotenv` 指向宿主 `dagu.env`，再由无头脚本复用共享黑名单把非黑名单变量按名字传入容器；`dagu.env` 的值不写入 DAG YAML。
+- Dagu 执行步骤时会清空宿主环境变量，只传递 DAG 和步骤显式声明的变量。模板用顶层 `dotenv` 指向宿主 `~/.config/cyolo/env`，再由无头脚本复用共享黑名单把非黑名单变量按名字传入容器；环境文件的值不写入 DAG YAML。
+- 网关创建任务前检查 `dagu_env_file` 存在且可读。Dagu 遇到缺失或格式错误的 dotenv 文件会静默跳过，不能靠它报错。
 - Dagu 文档明确说明变量值不做 shell 转义。DAG 模板里不出现 prompt 内容，只出现固定路径和网关生成的 `id`。
 - 网关把 prompt 写成 `0600` 文件。Dagu 步骤在宿主机用 `< 文件` 重定向，经 `docker exec -i` 的标准输入送入容器。
 - 步骤命令固定调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh --workdir <允许目录>`，标准输入来自 prompt 文件。
@@ -67,12 +68,12 @@
 - 网关 token 由宿主入口从 `0600` 文件读入 `CYOLO_AGENT_GATEWAY_TOKEN`，和模型 key 一样按环境变量透传进容器，不挂载文件，也不写入容器配置。
 - 网关调用 Dagu 用服务账号 key，只开 `rest_api`。容器只拿到网关 token。
 - 容器环境继承了 Docker 注入的代理变量，默认会拦截访问宿主机的请求。Skill 示例统一带 `--noproxy '*'`；本地覆盖 compose 里也设置了包含 `host.docker.internal` 和 `172.18.0.1` 的 `NO_PROXY`。
-- prompt 经代理环境变量访问模型接口。Dagu 服务环境需要带 `HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy`、`ALL_PROXY`，模板会把它们传给容器。`NO_PROXY` 不传给容器，由 compose 配置决定。
+- prompt 经代理环境变量访问模型接口。`HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy`、`ALL_PROXY` 当前快照也放在共享环境文件的独立注释块里，模板会把它们传给容器。它们是静态快照；WSL 主机 IP 变化后需要更新，或改用动态 Helper。`NO_PROXY` 不传给容器，由 compose 配置决定。
 
 ## 本地挂载规则
 
 - 本地专用的宿主机路径挂载只写 `pi/docker-compose.override.yml`，不提交；跨机器通用挂载才写 `pi/docker-compose.yml`。
-- 只挂必要的最小子目录，优先只读。不要挂整个宿主 Dagu 状态目录，因为里面包含 `dagu.env`、管理员密码和 API key。
+- 只挂必要的最小子目录，优先只读。不要挂整个宿主 Dagu 状态目录，因为里面包含管理员密码和 API key，也不要挂 `~/.config/cyolo/env`。
 - 网关任务失败原因优先通过 `GET /v1/tasks/{id}/log` 查询，不需要挂载宿主日志目录。
 - 如果本机确实需要容器内直接读 Dagu 日志，可在本地 override 只读挂载 `状态目录/dagu/logs`，改完重建容器。
 - 其他本地服务同理：只读挂载日志或导出目录，不挂含密钥的状态目录。
@@ -140,7 +141,7 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 调 `disable` 返回 `disabled`，Dagu `suspended=true`；再次 `disable` 仍成功。运行历史仍可查，最新状态 `succeeded`。
 - 网关没有重新触发接口，尝试 `/v1/tasks/{id}/start` 返回 404。
 - 容器内访问网关：健康检查 200，无 token 创建任务返回 401，带 token 列表返回 200。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 22 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 23 项通过。
 
 ## 尚未完成
 
