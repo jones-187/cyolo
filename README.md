@@ -45,6 +45,8 @@ cyolo pi --allow-version-mismatch
 
 整个 `$HOME/.sdkman` 只读挂载是为了在容器内按项目切换 JDK 或 Maven 版本，例如 `source ~/.sdkman/bin/sdkman-init.sh && sdk use java 8.0.362-zulu`，这条命令只改当前 shell 的环境变量，不需要写磁盘。只读权限因此不支持 `sdk install` 和 `sdk default`；后者还会改写宿主 `current` 软链，影响宿主自身的构建。
 
+本地专用挂载统一写 `pi/docker-compose.override.yml`（不提交），只挂必要的最小子目录并优先只读；不要挂含密钥的状态目录。例如 `plugins/agent-gateway` 的 Dagu 日志需要直接读取时，只在本地 override 只读挂载 `logs`，规则见 `plugins/agent-gateway/docs/dagu-agent-gateway.md`。
+
 默认不挂载任何 Windows 盘。需要只读访问 Windows 文件时，创建 `pi/docker-compose.override.yml`（不提交），写入：
 
 ```yaml

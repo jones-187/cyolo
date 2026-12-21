@@ -21,6 +21,9 @@ from .templates import (
 )
 
 TERMINAL_STOPPED_STATES = ("disabled", "cancelled")
+WAKE_PI_STEP_ID = "wake_pi"
+LOG_TAIL_LINES = 200
+LOG_MAX_CHARS = 20000
 ACTIVE_RUN_STATUSES = ("queued", "running", "waiting")
 FAILED_RUN_STATUSES = (
     "failed",
@@ -82,6 +85,8 @@ class Gateway:
             raise ValueError("缺少 queue")
         if not cfg.get("headless_script"):
             raise ValueError("缺少 headless_script")
+        if not cfg.get("dagu_env_file"):
+            raise ValueError("缺少 dagu_env_file")
 
     # --- 内部工具 ---
 
@@ -307,6 +312,53 @@ class Gateway:
         task = self._get_task(task_id)
         run_status, dagu_error = self._refresh(task)
         return self._view(task, run_status, dagu_error)
+
+    @staticmethod
+    def _cap_log(text):
+        if not isinstance(text, str):
+            text = "" if text is None else str(text)
+        if len(text) <= LOG_MAX_CHARS:
+            return text, False
+        return text[-LOG_MAX_CHARS:], True
+
+    def get_task_log(self, task_id):
+        task = self._get_task(task_id)
+        run_status, dagu_error = self._refresh(task)
+        if dagu_error:
+            raise GatewayError(502, "dagu_error", "读取 Dagu 运行状态失败")
+        run_id = task.get("run_id")
+        if not run_id:
+            raise GatewayError(404, "no_run", "任务还没有运行记录")
+        try:
+            stdout = self.dagu.get_step_log(
+                task["dag_name"],
+                run_id,
+                WAKE_PI_STEP_ID,
+                stream="stdout",
+                tail=LOG_TAIL_LINES,
+            )
+            stderr = self.dagu.get_step_log(
+                task["dag_name"],
+                run_id,
+                WAKE_PI_STEP_ID,
+                stream="stderr",
+                tail=LOG_TAIL_LINES,
+            )
+        except DaguError:
+            raise GatewayError(502, "dagu_error", "读取 Dagu 日志失败") from None
+        stdout, stdout_truncated = self._cap_log(stdout)
+        stderr, stderr_truncated = self._cap_log(stderr)
+        return {
+            "task_id": task["id"],
+            "run_id": run_id,
+            "run_status": run_status,
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": {
+                "stdout": stdout_truncated,
+                "stderr": stderr_truncated,
+            },
+        }
 
     def disable_task(self, task_id):
         task = self._get_task(task_id)

@@ -26,7 +26,7 @@ services:
     volumes:
       - ${HOST_HOME}/projects:${HOST_HOME}/projects
       - /tmp:/tmp
-      # 本地 Windows 盘只读挂载写在 pi/docker-compose.override.yml（不提交）。
+      # 本地专用挂载（Windows 盘、Dagu 日志等）写在 pi/docker-compose.override.yml（不提交）。
       # 示例：- /mnt/f:/mnt/f:ro
       - ${CYOLO_ROOT}:${CYOLO_ROOT}
       - ${HOST_HOME}/.pi:${HOST_HOME}/.pi

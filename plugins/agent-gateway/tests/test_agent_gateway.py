@@ -23,6 +23,7 @@ class FakeDagu(DaguClient):
         self.stopped = []
         self.dequeued = []
         self.latest_runs = {}
+        self.step_logs = {}
         self.fail_create = False
         self.fail_start = False
 
@@ -60,6 +61,9 @@ class FakeDagu(DaguClient):
     def dequeue_run(self, name, run_id):
         self.dequeued.append((name, run_id))
 
+    def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
+        return self.step_logs.get((name, run_id, step, stream), "")
+
 
 def make_config(root):
     state = root / "state"
@@ -73,6 +77,7 @@ def make_config(root):
         "step_timeout_sec": 1800,
         "host_workdir": str(root),
         "headless_script": str(ROOT / "bin/cyolo-headless-pi.sh"),
+        "dagu_env_file": str(root / "dagu.env"),
         "allowed_cwd_roots": [str(root), "/tmp"],
         "profiles": {
             "pi-default": {"template": "pi-default", "cwd": str(root)},
@@ -108,6 +113,7 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn("NEWAPI_API_KEY", spec)
         self.assertIn("hist_retention_days: 90", spec)
         self.assertIn("queue: agent", spec)
+        self.assertIn(f"dotenv: '{self.config['dagu_env_file']}'", spec)
         self.assertEqual(self.dagu.started[0][3], True)
         prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{task_id}.txt"
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), prompt)
@@ -129,6 +135,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.started, [])
         spec = self.dagu.dags[dag_name]
         self.assertIn('schedule: "0 9 * * 1-5"', spec)
+        self.assertIn(f"dotenv: '{self.config['dagu_env_file']}'", spec)
         self.assertNotIn("daily check", spec)
         prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), "daily check")
@@ -211,6 +218,41 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.dequeued, [(view["dag_name"], "run-queued")])
         self.assertEqual(self.dagu.stopped, [])
         self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+
+    def test_get_task_log_returns_latest_run_outputs(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        dag_name = view["dag_name"]
+        run_id = view["run_id"]
+        self.dagu.runs[(dag_name, run_id)] = {"statusLabel": "failed"}
+        self.dagu.step_logs[(dag_name, run_id, "wake_pi", "stdout")] = "out line\n"
+        self.dagu.step_logs[(dag_name, run_id, "wake_pi", "stderr")] = "boom line\n"
+        log = self.gateway.get_task_log(view["id"])
+        self.assertEqual(log["task_id"], view["id"])
+        self.assertEqual(log["run_id"], run_id)
+        self.assertEqual(log["run_status"], "failed")
+        self.assertEqual(log["stdout"], "out line\n")
+        self.assertEqual(log["stderr"], "boom line\n")
+        self.assertFalse(log["truncated"]["stdout"])
+        self.assertFalse(log["truncated"]["stderr"])
+
+    def test_get_task_log_for_periodic_uses_latest_run(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-latest", "statusLabel": "failed"}
+        ]
+        self.dagu.step_logs[(dag_name, "run-latest", "wake_pi", "stderr")] = "periodic fail\n"
+        log = self.gateway.get_task_log(view["id"])
+        self.assertEqual(log["run_id"], "run-latest")
+        self.assertEqual(log["run_status"], "failed")
+        self.assertEqual(log["stderr"], "periodic fail\n")
+
+    def test_get_task_log_without_run_returns_404(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task_log(view["id"])
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(ctx.exception.code, "no_run")
 
     def test_legacy_task_without_kind_is_treated_as_once(self):
         task_id = "legacy123"

@@ -22,5 +22,6 @@
       "cwd": "/path/to/cyolo"
     }
   },
-  "headless_script": "/path/to/cyolo/plugins/agent-gateway/bin/cyolo-headless-pi.sh"
+  "headless_script": "/path/to/cyolo/plugins/agent-gateway/bin/cyolo-headless-pi.sh",
+  "dagu_env_file": "/path/to/state/dagu/dagu.env"
 }

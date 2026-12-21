@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -45,6 +46,9 @@ class DaguClient:
         raise NotImplementedError
 
     def dequeue_run(self, name, run_id):
+        raise NotImplementedError
+
+    def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
         raise NotImplementedError
 
 
@@ -134,6 +138,18 @@ class RestDaguClient(DaguClient):
     def dequeue_run(self, name, run_id):
         # Dagu 的 dequeue 接口使用 GET。
         self._request("GET", f"/dag-runs/{name}/{run_id}/dequeue")
+
+    def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
+        query = urllib.parse.urlencode({"stream": stream, "tail": int(tail)})
+        _, payload = self._request(
+            "GET",
+            f"/dag-runs/{name}/{run_id}/steps/{step}/log?{query}",
+        )
+        if isinstance(payload, dict):
+            content = payload.get("content")
+            if isinstance(content, str):
+                return content
+        return ""
 
 
 class CliDaguClient(DaguClient):

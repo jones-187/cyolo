@@ -43,6 +43,7 @@
 | `POST` | `/v1/tasks` | 创建任务，请求体只允许 `prompt`、可选的 `profile` 和可选的 `schedule` |
 | `GET` | `/v1/tasks` | 列表，合并网关索引和 Dagu 运行状态 |
 | `GET` | `/v1/tasks/{id}` | 详情 |
+| `GET` | `/v1/tasks/{id}/log` | 查询最近一次运行的 `stdout` / `stderr`，失败时查看原因 |
 | `POST` | `/v1/tasks/{id}/disable` | 调 Dagu `suspend`，状态标 `disabled`；不打断运行中任务 |
 | `POST` | `/v1/tasks/{id}/cancel` | 运行中 `stop`，排队中 `dequeue`，随后 `suspend`，状态标 `cancelled` |
 
@@ -54,9 +55,11 @@
 - 周期任务的 `state` 在 `scheduled`、`disabled`、`cancelled` 之间变化；某次运行失败只反映在 `run_status`，不会停掉调度。
 - 列表和详情包含 `kind`（`once` 或 `periodic`）、`schedule`（一次性任务为 `null`）、`run_id` 和最近一次的 `run_status`。
 - 失败状态是 `failed`，不自动重试。
+- `GET /v1/tasks/{id}/log` 通过 Dagu API 读取步骤 `wake_pi` 最近一次运行的日志：`stdout` 和 `stderr` 各自最多最后 200 行、最多 2 万字符；`truncated` 标记是否截断；没有运行记录返回 404 `no_run`。
 
 ## 安全防线
 
+- Dagu 执行步骤时会清空宿主环境变量，只传递 DAG 和步骤显式声明的变量。模板用顶层 `dotenv` 指向宿主 `dagu.env`，再由无头脚本复用共享黑名单把非黑名单变量按名字传入容器；`dagu.env` 的值不写入 DAG YAML。
 - Dagu 文档明确说明变量值不做 shell 转义。DAG 模板里不出现 prompt 内容，只出现固定路径和网关生成的 `id`。
 - 网关把 prompt 写成 `0600` 文件。Dagu 步骤在宿主机用 `< 文件` 重定向，经 `docker exec -i` 的标准输入送入容器。
 - 步骤命令固定调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh --workdir <允许目录>`，标准输入来自 prompt 文件。
@@ -65,6 +68,14 @@
 - 网关调用 Dagu 用服务账号 key，只开 `rest_api`。容器只拿到网关 token。
 - 容器环境继承了 Docker 注入的代理变量，默认会拦截访问宿主机的请求。Skill 示例统一带 `--noproxy '*'`；本地覆盖 compose 里也设置了包含 `host.docker.internal` 和 `172.18.0.1` 的 `NO_PROXY`。
 - prompt 经代理环境变量访问模型接口。Dagu 服务环境需要带 `HTTP_PROXY`、`HTTPS_PROXY`、`http_proxy`、`https_proxy`、`ALL_PROXY`，模板会把它们传给容器。`NO_PROXY` 不传给容器，由 compose 配置决定。
+
+## 本地挂载规则
+
+- 本地专用的宿主机路径挂载只写 `pi/docker-compose.override.yml`，不提交；跨机器通用挂载才写 `pi/docker-compose.yml`。
+- 只挂必要的最小子目录，优先只读。不要挂整个宿主 Dagu 状态目录，因为里面包含 `dagu.env`、管理员密码和 API key。
+- 网关任务失败原因优先通过 `GET /v1/tasks/{id}/log` 查询，不需要挂载宿主日志目录。
+- 如果本机确实需要容器内直接读 Dagu 日志，可在本地 override 只读挂载 `状态目录/dagu/logs`，改完重建容器。
+- 其他本地服务同理：只读挂载日志或导出目录，不挂含密钥的状态目录。
 
 ## 与 cyolo 的冲突和互斥
 
@@ -129,7 +140,7 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 调 `disable` 返回 `disabled`，Dagu `suspended=true`；再次 `disable` 仍成功。运行历史仍可查，最新状态 `succeeded`。
 - 网关没有重新触发接口，尝试 `/v1/tasks/{id}/start` 返回 404。
 - 容器内访问网关：健康检查 200，无 token 创建任务返回 401，带 token 列表返回 200。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 19 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 22 项通过。
 
 ## 尚未完成
 

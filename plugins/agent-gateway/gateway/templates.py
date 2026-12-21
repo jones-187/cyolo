@@ -62,6 +62,7 @@ def render_pi_task(
         "@@RETENTION_DAYS@@": str(int(settings["history_retention_days"])),
         "@@HOST_WORKDIR@@": _safe_path(settings["host_workdir"], "host_workdir"),
         "@@HEADLESS_SCRIPT@@": _safe_path(settings["headless_script"], "headless_script"),
+        "@@DAGU_ENV_FILE@@": _safe_path(settings["dagu_env_file"], "dagu_env_file"),
         "@@CWD@@": _safe_path(profile_cfg["cwd"], "cwd"),
         "@@PROMPT_PATH@@": _safe_path(str(prompt_path), "prompt_path"),
         "@@TIMEOUT_SEC@@": str(int(settings["step_timeout_sec"])),

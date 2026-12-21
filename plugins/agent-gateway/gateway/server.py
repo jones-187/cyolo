@@ -126,6 +126,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._read_json_body()
                     self._send_json(200, self.server.gateway.cancel_task(task_id))
                     return
+                if method == "GET" and action == "log":
+                    self._send_json(200, self.server.gateway.get_task_log(task_id))
+                    return
             if method == "POST" and path == "/v1/tasks":
                 body = self._read_json_body()
                 self._send_json(201, self.server.gateway.create_task(body))
@@ -158,6 +161,10 @@ def load_config(path):
     config.setdefault(
         "headless_script",
         str(Path(__file__).resolve().parent.parent / "bin/cyolo-headless-pi.sh"),
+    )
+    config.setdefault(
+        "dagu_env_file",
+        str(Path.home() / ".local" / "state" / "dagu" / "dagu.env"),
     )
     return config
 

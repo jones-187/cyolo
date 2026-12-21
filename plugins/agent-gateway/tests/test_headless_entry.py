@@ -40,6 +40,8 @@ class HeadlessEntryTest(unittest.TestCase):
             "HOME": str(home),
             "FAKE_DOCKER_LOG": str(log),
             "NEWAPI_API_KEY": "dummy-key",
+            "QYAPI_MCP_APIKEY": "dummy-qyapi",
+            "HTTP_PROXY": "http://127.0.0.1:9",
         }
         env.update(extra_env or {})
         result = subprocess.run(
@@ -84,6 +86,8 @@ class HeadlessEntryTest(unittest.TestCase):
         env_names = [argv[index + 1] for index, arg in enumerate(argv) if arg == "--env"]
         self.assertIn("CYOLO_AGENT_GATEWAY_TOKEN", env_names)
         self.assertIn("NEWAPI_API_KEY", env_names)
+        self.assertIn("QYAPI_MCP_APIKEY", env_names)
+        self.assertIn("HTTP_PROXY", env_names)
         self.assertEqual(argv[-3:], ["pi", "-p", "--no-session"])
         self.assertFalse(any(TOKEN in arg for arg in argv))
 
