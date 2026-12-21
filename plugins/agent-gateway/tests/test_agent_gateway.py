@@ -35,6 +35,18 @@ class FakeDagu(DaguClient):
         self.dags[name] = spec
         self.created.append(name)
 
+    def ensure_dag(self, name, spec):
+        if self.fail_create:
+            raise DaguError("boom", 500, "internal_error")
+        if name not in self.dags:
+            self.dags[name] = spec
+            self.created.append(name)
+            return "created"
+        if self.dags[name] != spec:
+            self.dags[name] = spec
+            return "updated"
+        return "unchanged"
+
     def get_spec(self, name):
         return {"spec": self.dags.get(name)}
 
@@ -104,18 +116,20 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(view["state"], "running")
         self.assertEqual(len(self.dagu.created), 1)
         dag_name = self.dagu.created[0]
-        self.assertTrue(dag_name.startswith("agent-once-"))
+        self.assertEqual(dag_name, "agent-once")
         spec = self.dagu.dags[dag_name]
         self.assertNotIn(prompt, spec)
         self.assertNotIn("$(", spec)
         self.assertNotIn("params.x", spec)
         self.assertIn("bin/cyolo-headless-pi.sh", spec)
         self.assertIn("--workdir", spec)
+        self.assertIn("DAG_RUN_ID", spec)
         self.assertNotIn("NEWAPI_API_KEY", spec)
         self.assertIn("hist_retention_days: 90", spec)
         self.assertIn("queue: agent", spec)
         self.assertIn(f"dotenv: '{self.config['dagu_env_file']}'", spec)
-        self.assertEqual(self.dagu.started[0][3], True)
+        self.assertEqual(self.dagu.started[0][1], task_id)
+        self.assertEqual(self.dagu.started[0][3], False)
         prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{task_id}.txt"
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), prompt)
         mode = stat.S_IMODE(prompt_file.stat().st_mode)
@@ -128,6 +142,31 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 500)
         self.assertEqual(ctx.exception.code, "env_file_unavailable")
         self.assertEqual(self.dagu.created, [])
+
+    def test_once_tasks_share_fixed_dag_and_keep_separate_runs(self):
+        first = self.gateway.create_task({"prompt": "one"})
+        second = self.gateway.create_task({"prompt": "two"})
+        self.assertEqual(first["dag_name"], "agent-once")
+        self.assertEqual(second["dag_name"], "agent-once")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertNotEqual(first["run_id"], second["run_id"])
+        self.assertEqual(self.dagu.created, ["agent-once"])
+        self.assertEqual(len(self.dagu.started), 2)
+        self.assertTrue(all(entry[0] == "agent-once" for entry in self.dagu.started))
+        self.assertTrue(all(entry[3] is False for entry in self.dagu.started))
+        for task_id in (first["id"], second["id"]):
+            prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{task_id}.txt"
+            self.assertTrue(prompt_file.is_file())
+        self.dagu.runs[("agent-once", second["run_id"])] = {"statusLabel": "failed"}
+        self.assertEqual(self.gateway.get_task(second["id"])["state"], "failed")
+        self.assertEqual(self.gateway.get_task(first["id"])["state"], "running")
+
+    def test_once_task_updates_fixed_dag_spec_when_config_changes(self):
+        self.gateway.create_task({"prompt": "one"})
+        self.config["step_timeout_sec"] = 99
+        self.gateway.create_task({"prompt": "two"})
+        self.assertEqual(self.dagu.created, ["agent-once"])
+        self.assertIn("timeout_sec: 99", self.dagu.dags["agent-once"])
 
     def test_create_periodic_task_uses_cron_prefix_and_schedule(self):
         schedule = "0 9 * * 1-5"
@@ -291,16 +330,27 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.started, [])
 
     def test_disable_is_idempotent_and_keeps_state(self):
-        view = self.gateway.create_task({"prompt": "hi"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
         task_id = view["id"]
         disabled = self.gateway.disable_task(task_id)
         self.assertEqual(disabled["state"], "disabled")
         self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
         again = self.gateway.disable_task(task_id)
         self.assertEqual(again["state"], "disabled")
-        self.dagu.runs[(view["dag_name"], view["run_id"])] = {"statusLabel": "succeeded"}
+        self.dagu.runs[(view["dag_name"], "run-1")] = {"statusLabel": "succeeded"}
+        self.dagu.latest_runs[view["dag_name"]] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"}
+        ]
         refreshed = self.gateway.get_task(task_id)
         self.assertEqual(refreshed["state"], "disabled")
+
+    def test_disable_once_is_rejected(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.disable_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "not_supported")
+        self.assertEqual(self.dagu.suspended, [])
 
     def test_cancel_queued_dequeues_and_suspends(self):
         view = self.gateway.create_task({"prompt": "hi"})
@@ -308,7 +358,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(cancelled["state"], "cancelled")
         self.assertEqual(self.dagu.dequeued, [(view["dag_name"], view["run_id"])])
         self.assertEqual(self.dagu.stopped, [])
-        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        self.assertEqual(self.dagu.suspended, [])
 
     def test_cancel_running_stops(self):
         view = self.gateway.create_task({"prompt": "hi"})
@@ -316,6 +366,7 @@ class GatewayTest(unittest.TestCase):
         cancelled = self.gateway.cancel_task(view["id"])
         self.assertEqual(cancelled["state"], "cancelled")
         self.assertEqual(self.dagu.stopped, [(view["dag_name"], view["run_id"])])
+        self.assertEqual(self.dagu.suspended, [])
 
     def test_failed_run_maps_to_failed_without_retry(self):
         view = self.gateway.create_task({"prompt": "hi"})
@@ -334,7 +385,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_list_filter_by_state(self):
         self.gateway.create_task({"prompt": "one"})
-        second = self.gateway.create_task({"prompt": "two"})
+        second = self.gateway.create_task({"prompt": "two", "schedule": "0 9 * * *"})
         self.gateway.disable_task(second["id"])
         self.assertEqual(len(self.gateway.list_tasks()), 2)
         self.assertEqual(len(self.gateway.list_tasks("disabled")), 1)

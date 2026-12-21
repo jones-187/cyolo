@@ -27,6 +27,12 @@ class DaguClient:
     def create_dag(self, name, spec):
         raise NotImplementedError
 
+    def update_dag(self, name, spec):
+        raise NotImplementedError
+
+    def ensure_dag(self, name, spec):
+        raise NotImplementedError
+
     def get_spec(self, name):
         raise NotImplementedError
 
@@ -101,6 +107,24 @@ class RestDaguClient(DaguClient):
     def create_dag(self, name, spec):
         _, payload = self._request("POST", "/dags", {"name": name, "spec": spec})
         return payload
+
+    def update_dag(self, name, spec):
+        _, payload = self._request("PUT", f"/dags/{name}/spec", {"spec": spec})
+        return payload
+
+    def ensure_dag(self, name, spec):
+        try:
+            payload = self.get_spec(name)
+        except DaguError as exc:
+            if exc.status != 404:
+                raise
+            self.create_dag(name, spec)
+            return "created"
+        current = payload.get("spec") if isinstance(payload, dict) else None
+        if current == spec:
+            return "unchanged"
+        self.update_dag(name, spec)
+        return "updated"
 
     def get_spec(self, name):
         _, payload = self._request("GET", f"/dags/{name}/spec")

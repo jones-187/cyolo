@@ -35,7 +35,7 @@
 
 ## HTTP 接口
 
-除 `/v1/health` 外都要求 `Authorization: Bearer <token>`。只接受 `agent-once-` 或 `agent-cron-` 前缀任务，不接收调用方指定的 DAG 名。
+除 `/v1/health` 外都要求 `Authorization: Bearer <token>`。只操作固定一次性 DAG `agent-once`、旧 `agent-once-<id>` 或 `agent-cron-<id>` 任务，不接收调用方指定的 DAG 名。
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
@@ -44,15 +44,17 @@
 | `GET` | `/v1/tasks` | 列表，合并网关索引和 Dagu 运行状态 |
 | `GET` | `/v1/tasks/{id}` | 详情 |
 | `GET` | `/v1/tasks/{id}/log` | 查询最近一次运行的 `stdout` / `stderr`，失败时查看原因 |
-| `POST` | `/v1/tasks/{id}/disable` | 调 Dagu `suspend`，状态标 `disabled`；不打断运行中任务 |
-| `POST` | `/v1/tasks/{id}/cancel` | 运行中 `stop`，排队中 `dequeue`，随后 `suspend`，状态标 `cancelled` |
+| `POST` | `/v1/tasks/{id}/disable` | 仅周期任务：调 Dagu `suspend`，状态标 `disabled`；一次性任务返回 409 `not_supported` |
+| `POST` | `/v1/tasks/{id}/cancel` | 运行中 `stop`，排队中 `dequeue`；周期任务随后 `suspend`，一次性任务不影响共享 DAG |
 
 `profile` 初版只有 `pi-default`。
 
-- 不传 `schedule`：创建一次性任务 `agent-once-<id>`，创建后立即用 `POST /v1/dags/{name}/start` 触发一次，状态经 `triggered` 进入 `running` / `succeeded` / `failed`。
+- 不传 `schedule`：创建一次性任务。所有一次性任务复用固定 DAG `agent-once`，每次以唯一 `dagRunId` 通过 `POST /v1/dags/agent-once/start`（`singleton: false`）触发；模板用运行环境里的 `DAG_RUN_ID` 从 `prompts/<run_id>.txt` 读取 prompt。任务状态经 `triggered` 进入 `running` / `succeeded` / `failed`。队列并发仍为 1，多个一次性运行按排队顺序执行。
 - 传 `schedule`：创建周期任务 `agent-cron-<id>`，DAG YAML 带顶层 `schedule` 字段，由 Dagu 调度器按 cron 时间触发。创建时不立即触发，任务状态是 `scheduled`。
 - `schedule` 只接受 5 段数字 cron：分钟、小时、日期、月份、星期。支持 `*`、列表、范围和步长；星期范围是 0-6（0 是周日）；不支持 `@daily`、英文月份或星期名。校验失败返回 400。时区使用宿主系统时区。
 - 周期任务的 `state` 在 `scheduled`、`disabled`、`cancelled` 之间变化；某次运行失败只反映在 `run_status`，不会停掉调度。
+- 一次性任务的 DAG 定义只有 `agent-once` 一个；旧版本创建的 `agent-once-<id>` 任务仍可查询、取消和看日志，但不影响新任务。
+- 一次性任务取消只停止或移除本次运行，不会对共享 `agent-once` 执行 `suspend`。
 - 列表和详情包含 `kind`（`once` 或 `periodic`）、`schedule`（一次性任务为 `null`）、`run_id` 和最近一次的 `run_status`。
 - 失败状态是 `failed`，不自动重试。
 - `GET /v1/tasks/{id}/log` 通过 Dagu API 读取步骤 `wake_pi` 最近一次运行的日志：`stdout` 和 `stderr` 各自最多最后 200 行、最多 2 万字符；`truncated` 标记是否截断；没有运行记录返回 404 `no_run`。
@@ -141,7 +143,7 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 调 `disable` 返回 `disabled`，Dagu `suspended=true`；再次 `disable` 仍成功。运行历史仍可查，最新状态 `succeeded`。
 - 网关没有重新触发接口，尝试 `/v1/tasks/{id}/start` 返回 404。
 - 容器内访问网关：健康检查 200，无 token 创建任务返回 401，带 token 列表返回 200。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 23 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 26 项通过。
 
 ## 尚未完成
 

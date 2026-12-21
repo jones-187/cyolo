@@ -5,7 +5,7 @@ description: 通过宿主 cyolo-agent-gateway 预约一次性或周期 agent 任
 
 # 受限调度网关（agent-schedule）
 
-在容器里调用宿主网关，预约一次性或周期 agent 任务。一次性任务用 `agent-once-` 前缀，周期任务用 `agent-cron-` 前缀；初版只支持 `pi-default` 模板，禁止自动重试。
+在容器里调用宿主网关，预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务用 `agent-cron-<id>`；初版只支持 `pi-default` 模板，禁止自动重试。
 
 ## 前置
 
@@ -41,11 +41,11 @@ curl --noproxy '*' -sS "$GW/v1/tasks/<id>" -H "Authorization: Bearer $TOKEN"
 # 查看最近一次运行的 stdout / stderr，失败时先查这个
 curl --noproxy '*' -sS "$GW/v1/tasks/<id>/log" -H "Authorization: Bearer $TOKEN"
 
-# 只停用，不打断正在运行的任务
+# 只停用周期任务的调度，不打断正在运行的任务；一次性任务不支持 disable
 curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/disable" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 
-# 取消：排队中移除，运行中停止，然后停用
+# 取消：排队中移除，运行中停止；周期任务随后停用调度
 curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/cancel" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
@@ -53,11 +53,13 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/cancel" \
 ## 约束
 
 - `prompt` 只写任务要求，不要放密钥。它会被网关写入宿主文件，通过标准输入传给新的 `pi` 进程。
-- `schedule` 可省略。省略时创建一次性任务，立即触发一次；传入时创建周期任务，格式为 5 段 cron：分钟、小时、日期、月份、星期。只支持数字、`*`、列表、范围和步长，星期范围是 0-6（0 是周日），例如 `0 9 * * 1-5`、`*/15 * * * *`；不支持 `@daily` 或英文星期名。
+- `schedule` 可省略。省略时创建一次性任务，立即触发一次；所有一次性任务复用固定 DAG `agent-once`，每次运行有独立 `run_id`，prompt 按 `DAG_RUN_ID` 读取。传入 `schedule` 时创建周期任务，格式为 5 段 cron：分钟、小时、日期、月份、星期。只支持数字、`*`、列表、范围和步长，星期范围是 0-6（0 是周日），例如 `0 9 * * 1-5`、`*/15 * * * *`；不支持 `@daily` 或英文星期名。
 - 周期任务创建后状态是 `scheduled`，不会立即运行。列表和详情里的 `kind` 是 `once` 或 `periodic`，`schedule` 保存 cron 表达式，`run_id`、`run_status` 表示最近一次运行。
 - 周期任务某次运行失败只体现在 `run_status`，不会停掉调度，也不会自动重试。
 - `GET /v1/tasks/<id>/log` 返回最近一次运行的 `stdout` 和 `stderr`，每路最多最后 200 行、最多 2 万字符，可能被截断时看 `truncated` 字段。任务还没运行过时返回 404 和 `no_run`。失败原因先看这里，不需要直接读宿主机 Dagu 目录。
-- 任务状态进入 `disabled` 或 `cancelled` 后不会再被定时调度；历史仍保留在 Dagu 里。对周期任务执行 `cancel` 会停止当前运行、排队中的运行，并停用调度。
+- `disable` 只支持周期任务；对一次性任务返回 409 `not_supported`。
+- 对一次性任务执行 `cancel` 只取消这一次运行，不会停用共享的 `agent-once`，不影响其他一次性任务。
+- 周期任务进入 `disabled` 或 `cancelled` 后不会再被定时调度；历史仍保留在 Dagu 里。对周期任务执行 `cancel` 会停止当前运行、排队中的运行，并停用调度。
 
 ## 运维互斥
 

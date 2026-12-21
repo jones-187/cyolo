@@ -15,6 +15,7 @@ from .dagu_client import DaguError
 from .store import TaskStore
 from .templates import (
     DAG_NAME_RE,
+    ONCE_DAG_NAME,
     TASK_ID_RE,
     TemplateError,
     render_pi_task,
@@ -99,7 +100,7 @@ class Gateway:
             raise GatewayError(
                 403,
                 "forbidden_dag",
-                "只允许操作 agent-once- 或 agent-cron- 前缀的任务",
+                "只允许操作 agent-once、旧 agent-once- 前缀或 agent-cron- 前缀的任务",
             )
 
     def _get_task(self, task_id):
@@ -238,9 +239,8 @@ class Gateway:
 
         task_id = secrets.token_hex(6)
         kind = "periodic" if schedule is not None else "once"
-        prefix = "agent-cron-" if schedule is not None else "agent-once-"
-        dag_name = f"{prefix}{task_id}"
-        run_id = f"{task_id}-r1" if schedule is None else None
+        dag_name = f"agent-cron-{task_id}" if schedule is not None else ONCE_DAG_NAME
+        run_id = task_id if schedule is None else None
         self._assert_agent_dag(dag_name)
         prompt_path = self._write_prompt(task_id, prompt_bytes)
         created = _now()
@@ -272,15 +272,16 @@ class Gateway:
         self.store.save()
         os.makedirs(self.runtime_dir, mode=0o700, exist_ok=True)
         try:
-            self.dagu.create_dag(dag_name, spec)
             if kind == "once":
+                self.dagu.ensure_dag(dag_name, spec)
                 returned = self.dagu.start_dag(
                     dag_name,
                     run_id,
                     labels=["kind=once", f"task={task_id}"],
-                    singleton=True,
+                    singleton=False,
                 )
             else:
+                self.dagu.create_dag(dag_name, spec)
                 returned = None
         except DaguError as exc:
             task["state"] = "failed"
@@ -365,6 +366,8 @@ class Gateway:
 
     def disable_task(self, task_id):
         task = self._get_task(task_id)
+        if self._kind(task) == "once":
+            raise GatewayError(409, "not_supported", "一次性任务不支持停用，请使用取消")
         try:
             self.dagu.set_suspend(task["dag_name"], True)
         except DaguError as exc:
@@ -392,7 +395,8 @@ class Gateway:
                 run = self.dagu.get_run(task["dag_name"], task["run_id"])
                 run_status = self._run_status_label(run)
                 self._stop_or_dequeue(task["dag_name"], task["run_id"], run_status)
-            self.dagu.set_suspend(task["dag_name"], True)
+            if self._kind(task) == "periodic":
+                self.dagu.set_suspend(task["dag_name"], True)
         except DaguError as exc:
             raise GatewayError(502, "dagu_error", "取消 Dagu 任务失败") from exc
         task["state"] = "cancelled"

@@ -11,9 +11,12 @@ from pathlib import Path
 from .cron import validate_cron
 
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,24}$")
-ONCE_DAG_NAME_RE = re.compile(r"^agent-once-[a-z0-9-]{1,24}$")
+ONCE_DAG_NAME = "agent-once"
+ONCE_DAG_NAME_RE = re.compile(r"^agent-once(?:-[a-z0-9-]{1,24})?$")
 CRON_DAG_NAME_RE = re.compile(r"^agent-cron-[a-z0-9-]{1,24}$")
-DAG_NAME_RE = re.compile(r"^agent-(?:once|cron)-[a-z0-9-]{1,24}$")
+DAG_NAME_RE = re.compile(
+    r"^(?:agent-once(?:-[a-z0-9-]{1,24})?|agent-cron-[a-z0-9-]{1,24})$"
+)
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
@@ -42,7 +45,7 @@ def render_pi_task(
     normalized_schedule = None
     if schedule is None:
         if not ONCE_DAG_NAME_RE.match(dag_name):
-            raise TemplateError("一次性任务的 DAG 名必须使用 agent-once- 前缀")
+            raise TemplateError("一次性任务的 DAG 名必须是 agent-once 或旧 agent-once- 前缀")
         template_path = TEMPLATE_DIR / f"{template_name}.yaml.tmpl"
     else:
         if not CRON_DAG_NAME_RE.match(dag_name):
@@ -55,7 +58,8 @@ def render_pi_task(
     if not template_path.is_file():
         raise TemplateError(f"找不到模板：{template_name}")
 
-    prompt_path = Path(state_dir) / "prompts" / f"{task_id}.txt"
+    prompt_dir = Path(state_dir) / "prompts"
+    prompt_path = prompt_dir / f"{task_id}.txt"
     values = {
         "@@DAG_NAME@@": dag_name,
         "@@QUEUE@@": _safe_path(settings["queue"], "queue"),
@@ -64,6 +68,7 @@ def render_pi_task(
         "@@HEADLESS_SCRIPT@@": _safe_path(settings["headless_script"], "headless_script"),
         "@@DAGU_ENV_FILE@@": _safe_path(settings["dagu_env_file"], "dagu_env_file"),
         "@@CWD@@": _safe_path(profile_cfg["cwd"], "cwd"),
+        "@@PROMPT_DIR@@": _safe_path(str(prompt_dir), "prompt_dir"),
         "@@PROMPT_PATH@@": _safe_path(str(prompt_path), "prompt_path"),
         "@@TIMEOUT_SEC@@": str(int(settings["step_timeout_sec"])),
     }
