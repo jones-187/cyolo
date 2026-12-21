@@ -13,7 +13,7 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -98,6 +98,7 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        query = parse_qs(parsed.query, keep_blank_values=True)
         try:
             if method == "GET" and path == "/v1/health":
                 self._send_json(200, {"status": "ok"})
@@ -130,7 +131,26 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(200, self.server.gateway.cancel_task(task_id))
                     return
                 if method == "GET" and action == "log":
-                    self._send_json(200, self.server.gateway.get_task_log(task_id))
+                    run_id_values = query.get("run_id")
+                    run_id = run_id_values[0] if run_id_values else None
+                    if run_id == "":
+                        raise GatewayError(400, "bad_request", "run_id 不合法")
+                    self._send_json(200, self.server.gateway.get_task_log(task_id, run_id))
+                    return
+                if method == "GET" and action == "runs":
+                    limit = 20
+                    if "limit" in query:
+                        try:
+                            limit = int(query["limit"][0])
+                        except (TypeError, ValueError):
+                            raise GatewayError(400, "bad_request", "limit 必须是整数") from None
+                    cursor = query.get("cursor", [None])[0]
+                    if cursor == "":
+                        raise GatewayError(400, "bad_request", "cursor 不合法")
+                    self._send_json(
+                        200,
+                        self.server.gateway.list_task_runs(task_id, limit, cursor),
+                    )
                     return
             if method == "POST" and path == "/v1/tasks":
                 body = self._read_json_body()

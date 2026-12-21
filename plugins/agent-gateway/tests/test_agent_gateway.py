@@ -63,7 +63,9 @@ class FakeDagu(DaguClient):
         return dag_run_id
 
     def get_run(self, name, run_id):
-        return self.runs.get((name, run_id), {"statusLabel": "failed"})
+        if (name, run_id) not in self.runs:
+            raise DaguError("run not found", 404, "not_found")
+        return self.runs[(name, run_id)]
 
     def list_runs(self, name, limit=20):
         return list(self.latest_runs.get(name, []))[:limit]
@@ -366,6 +368,84 @@ class GatewayTest(unittest.TestCase):
         with self.assertRaises(GatewayError) as ctx:
             self.gateway.delete_task("missing123")
         self.assertEqual(ctx.exception.status, 404)
+
+    def test_list_task_runs_for_periodic_task_returns_history(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {
+                "dagRunId": "run-2",
+                "statusLabel": "failed",
+                "startedAt": "2026-12-21T09:00:00+08:00",
+                "finishedAt": "2026-12-21T09:01:00+08:00",
+            },
+            {
+                "dagRunId": "run-1",
+                "statusLabel": "succeeded",
+                "startedAt": "2026-12-20T09:00:00+08:00",
+                "finishedAt": "2026-12-20T09:01:00+08:00",
+            },
+        ]
+        result = self.gateway.list_task_runs(view["id"], limit=10)
+        self.assertEqual(result["task_id"], view["id"])
+        self.assertEqual(result["kind"], "periodic")
+        self.assertEqual([run["run_id"] for run in result["runs"]], ["run-2", "run-1"])
+        self.assertEqual(result["runs"][0]["run_status"], "failed")
+        self.assertEqual(result["runs"][1]["started_at"], "2026-12-20T09:00:00+08:00")
+        limited = self.gateway.list_task_runs(view["id"], limit=1)
+        self.assertEqual(len(limited["runs"]), 1)
+
+    def test_list_task_runs_for_once_task_returns_only_own_run(self):
+        first = self.gateway.create_task({"prompt": "one"})
+        second = self.gateway.create_task({"prompt": "two"})
+        self.dagu.runs[("agent-once", first["run_id"])] = {
+            "statusLabel": "succeeded",
+            "startedAt": "2026-12-21T09:00:00+08:00",
+        }
+        self.dagu.runs[("agent-once", second["run_id"])] = {
+            "statusLabel": "running",
+            "startedAt": "2026-12-21T09:01:00+08:00",
+        }
+        result = self.gateway.list_task_runs(first["id"])
+        self.assertEqual(len(result["runs"]), 1)
+        self.assertEqual(result["runs"][0]["run_id"], first["run_id"])
+        self.assertEqual(result["runs"][0]["run_status"], "succeeded")
+
+    def test_get_task_log_can_select_historical_periodic_run(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-latest", "statusLabel": "failed"},
+            {"dagRunId": "run-old", "statusLabel": "succeeded"},
+        ]
+        self.dagu.runs[(dag_name, "run-old")] = {"statusLabel": "succeeded"}
+        self.dagu.step_logs[(dag_name, "run-old", "wake_pi", "stdout")] = "old ok\n"
+        self.dagu.step_logs[(dag_name, "run-old", "wake_pi", "stderr")] = ""
+        log = self.gateway.get_task_log(view["id"], run_id="run-old")
+        self.assertEqual(log["run_id"], "run-old")
+        self.assertEqual(log["run_status"], "succeeded")
+        self.assertEqual(log["stdout"], "old ok\n")
+
+    def test_get_task_log_rejects_unknown_or_foreign_run_id(self):
+        periodic = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task_log(periodic["id"], run_id="missing-run")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(ctx.exception.code, "run_not_found")
+        first = self.gateway.create_task({"prompt": "one"})
+        second = self.gateway.create_task({"prompt": "two"})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task_log(first["id"], run_id=second["run_id"])
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(ctx.exception.code, "run_not_found")
+
+    def test_list_task_runs_rejects_bad_limit(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        for bad in (0, 101, "x"):
+            with self.subTest(limit=bad):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.list_task_runs(view["id"], limit=bad)
+                self.assertEqual(ctx.exception.status, 400)
 
     def test_get_task_log_returns_latest_run_outputs(self):
         view = self.gateway.create_task({"prompt": "hi"})

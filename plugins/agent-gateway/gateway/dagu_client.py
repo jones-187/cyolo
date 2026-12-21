@@ -48,6 +48,9 @@ class DaguClient:
     def list_runs(self, name, limit=20):
         raise NotImplementedError
 
+    def list_runs_page(self, name, limit=20, cursor=None):
+        return self.list_runs(name, limit=limit), None
+
     def stop_run(self, name, run_id):
         raise NotImplementedError
 
@@ -154,24 +157,36 @@ class RestDaguClient(DaguClient):
         return payload.get("dagRunId")
 
     def get_run(self, name, run_id):
-        _, payload = self._request("GET", f"/dag-runs/{name}/{run_id}")
+        quoted_run_id = urllib.parse.quote(run_id, safe="")
+        _, payload = self._request("GET", f"/dag-runs/{name}/{quoted_run_id}")
         return payload.get("dagRunDetails", payload)
 
-    def list_runs(self, name, limit=20):
-        _, payload = self._request("GET", f"/dags/{name}/dag-runs")
+    def list_runs_page(self, name, limit=20, cursor=None):
+        params = {"limit": int(limit)}
+        if cursor:
+            params["cursor"] = cursor
+        query = urllib.parse.urlencode(params)
+        _, payload = self._request("GET", f"/dags/{name}/dag-runs?{query}")
         runs = payload.get("dagRuns") or []
+        return runs, payload.get("nextCursor")
+
+    def list_runs(self, name, limit=20):
+        runs, _ = self.list_runs_page(name, limit=limit)
         return runs[:limit]
 
     def stop_run(self, name, run_id):
-        self._request("POST", f"/dag-runs/{name}/{run_id}/stop")
+        quoted_run_id = urllib.parse.quote(run_id, safe="")
+        self._request("POST", f"/dag-runs/{name}/{quoted_run_id}/stop")
 
     def dequeue_run(self, name, run_id):
         # Dagu 的 dequeue 接口使用 GET。
-        self._request("GET", f"/dag-runs/{name}/{run_id}/dequeue")
+        quoted_run_id = urllib.parse.quote(run_id, safe="")
+        self._request("GET", f"/dag-runs/{name}/{quoted_run_id}/dequeue")
 
     def delete_run(self, name, run_id):
         # Dagu 删除运行记录返回 204，删除不存在的运行也返回 204。
-        self._request("DELETE", f"/dag-runs/{name}/{run_id}")
+        quoted_run_id = urllib.parse.quote(run_id, safe="")
+        self._request("DELETE", f"/dag-runs/{name}/{quoted_run_id}")
 
     def delete_dag(self, name):
         # Dagu 删除 DAG 定义返回 204，不会自动删除它的运行记录。
@@ -179,9 +194,11 @@ class RestDaguClient(DaguClient):
 
     def get_step_log(self, name, run_id, step, stream="stdout", tail=200):
         query = urllib.parse.urlencode({"stream": stream, "tail": int(tail)})
+        quoted_run_id = urllib.parse.quote(run_id, safe="")
+        quoted_step = urllib.parse.quote(step, safe="")
         _, payload = self._request(
             "GET",
-            f"/dag-runs/{name}/{run_id}/steps/{step}/log?{query}",
+            f"/dag-runs/{name}/{quoted_run_id}/steps/{quoted_step}/log?{query}",
         )
         if isinstance(payload, dict):
             content = payload.get("content")

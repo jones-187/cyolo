@@ -325,25 +325,96 @@ class Gateway:
             return text, False
         return text[-LOG_MAX_CHARS:], True
 
-    def get_task_log(self, task_id):
+    @staticmethod
+    def _run_summary(run, fallback_run_id=None):
+        return {
+            "run_id": run.get("dagRunId") or run.get("run_id") or fallback_run_id,
+            "run_status": Gateway._run_status_label(run),
+            "started_at": run.get("startedAt"),
+            "finished_at": run.get("finishedAt"),
+        }
+
+    def list_task_runs(self, task_id, limit=20, cursor=None):
+        if not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise GatewayError(400, "bad_request", "limit 必须在 1 到 100 之间")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor or len(cursor) > 1000):
+            raise GatewayError(400, "bad_request", "cursor 不合法")
         task = self._get_task(task_id)
-        run_status, dagu_error = self._refresh(task)
-        if dagu_error:
-            raise GatewayError(502, "dagu_error", "读取 Dagu 运行状态失败")
-        run_id = task.get("run_id")
-        if not run_id:
-            raise GatewayError(404, "no_run", "任务还没有运行记录")
+        kind = self._kind(task)
+        if kind == "once":
+            run_id = task.get("run_id")
+            if not run_id:
+                return {"task_id": task_id, "kind": kind, "runs": [], "next_cursor": None}
+            try:
+                run = self.dagu.get_run(task["dag_name"], run_id)
+            except DaguError as exc:
+                if exc.status == 404:
+                    return {"task_id": task_id, "kind": kind, "runs": [], "next_cursor": None}
+                raise GatewayError(502, "dagu_error", "读取 Dagu 运行记录失败") from exc
+            return {
+                "task_id": task_id,
+                "kind": kind,
+                "runs": [self._run_summary(run, run_id)],
+                "next_cursor": None,
+            }
+        try:
+            runs, next_cursor = self.dagu.list_runs_page(
+                task["dag_name"],
+                limit=limit,
+                cursor=cursor,
+            )
+        except DaguError as exc:
+            if exc.status == 404:
+                runs, next_cursor = [], None
+            else:
+                raise GatewayError(502, "dagu_error", "读取 Dagu 运行列表失败") from exc
+        items = []
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            summary = self._run_summary(run)
+            if summary["run_id"]:
+                items.append(summary)
+        return {
+            "task_id": task_id,
+            "kind": kind,
+            "runs": items[:limit],
+            "next_cursor": next_cursor,
+        }
+
+    def get_task_log(self, task_id, run_id=None):
+        task = self._get_task(task_id)
+        if run_id is None:
+            run_status, dagu_error = self._refresh(task)
+            if dagu_error:
+                raise GatewayError(502, "dagu_error", "读取 Dagu 运行状态失败")
+            selected_run_id = task.get("run_id")
+            if not selected_run_id:
+                raise GatewayError(404, "no_run", "任务还没有运行记录")
+        else:
+            if not isinstance(run_id, str) or not run_id or len(run_id) > 200 or "/" in run_id:
+                raise GatewayError(400, "bad_request", "run_id 不合法")
+            if self._kind(task) == "once" and run_id != task.get("run_id"):
+                raise GatewayError(404, "run_not_found", "运行记录不存在")
+            try:
+                run = self.dagu.get_run(task["dag_name"], run_id)
+            except DaguError as exc:
+                if exc.status == 404:
+                    raise GatewayError(404, "run_not_found", "运行记录不存在") from None
+                raise GatewayError(502, "dagu_error", "读取 Dagu 运行状态失败") from None
+            run_status = self._run_status_label(run)
+            selected_run_id = run_id
         try:
             stdout = self.dagu.get_step_log(
                 task["dag_name"],
-                run_id,
+                selected_run_id,
                 WAKE_PI_STEP_ID,
                 stream="stdout",
                 tail=LOG_TAIL_LINES,
             )
             stderr = self.dagu.get_step_log(
                 task["dag_name"],
-                run_id,
+                selected_run_id,
                 WAKE_PI_STEP_ID,
                 stream="stderr",
                 tail=LOG_TAIL_LINES,
@@ -354,7 +425,7 @@ class Gateway:
         stderr, stderr_truncated = self._cap_log(stderr)
         return {
             "task_id": task["id"],
-            "run_id": run_id,
+            "run_id": selected_run_id,
             "run_status": run_status,
             "stdout": stdout,
             "stderr": stderr,
@@ -378,6 +449,21 @@ class Gateway:
             self.store.save()
         run_status, dagu_error = self._refresh(task)
         return self._view(task, run_status, dagu_error)
+
+    def _list_all_runs(self, dag_name):
+        all_runs = []
+        cursor = None
+        while True:
+            runs, next_cursor = self.dagu.list_runs_page(
+                dag_name,
+                limit=100,
+                cursor=cursor,
+            )
+            all_runs.extend(runs)
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        return all_runs
 
     def _delete_task_runs(self, task):
         kind = self._kind(task)
@@ -409,7 +495,7 @@ class Gateway:
             return
 
         try:
-            runs = self.dagu.list_runs(dag_name, limit=10000)
+            runs = self._list_all_runs(dag_name)
         except DaguError as exc:
             if exc.status == 404:
                 runs = []
