@@ -1,11 +1,11 @@
 ---
 name: agent-schedule
-description: 通过宿主 cyolo-agent-gateway 预约一次性或周期 agent 任务、查询状态、停用或取消任务。当前由 pi-default 模板执行。适用于需要延迟跟进、定时复查或让 agent 定期调查的场景。
+description: 通过宿主 cyolo-agent-gateway 预约、查询运行历史和日志、停用、取消或删除一次性或周期 agent 任务，支持专用工作目录 AGENTS.md 约定。当前由 pi-default 模板执行。适用于需要延迟跟进、定时复查或让 agent 定期调查的场景。
 ---
 
 # 受限调度网关（agent-schedule）
 
-在容器里调用宿主网关，预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务用 `agent-cron-<id>`；初版只支持 `pi-default` 模板，禁止自动重试。
+在容器里调用宿主网关，预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务用 `agent-cron-<slug>-<id>` 或 `agent-cron-<id>`；初版只支持 `pi-default` 模板，禁止自动重试。
 
 ## 前置
 
@@ -25,14 +25,14 @@ TOKEN="${CYOLO_AGENT_GATEWAY_TOKEN:-}"
 curl --noproxy '*' -sS -X POST "$GW/v1/tasks" \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"profile":"pi-default","prompt":"读取当前工作目录下的 state.json，调查后把结论写入同一目录的报告文件。"}'
+  -d '{"profile":"pi-default","name":"报告调查","slug":"report-check","description":"调查报告文件并给出结论","prompt":"按当前目录 AGENTS.md 约定，检查当前工作目录下的报告文件，把结论写到 out/。"}'
 
 # 创建周期任务：schedule 是 5 段 cron，按宿主时区执行
 # 例：工作日每天 9 点。创建后不立即触发，等下一次 cron 到点
 curl --noproxy '*' -sS -X POST "$GW/v1/tasks" \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"profile":"pi-default","schedule":"0 9 * * 1-5","prompt":"检查当前工作目录下的报告文件，有变化时更新摘要。"}'
+  -d '{"profile":"pi-default","name":"仓库工作日巡检","slug":"repo-weekday-check","description":"工作日 9 点检查 cyolo 仓库提交、测试和文档一致性","schedule":"0 9 * * 1-5","prompt":"按当前目录 AGENTS.md 约定，只读检查 ~/projects/jones187/cyolo：查看 git 状态和最近提交，运行插件测试，汇报问题。"}'
 
 # 列表 / 详情
 curl --noproxy '*' -sS "$GW/v1/tasks" -H "Authorization: Bearer $TOKEN"
@@ -58,9 +58,17 @@ curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
+## 专用工作目录与 AGENTS.md
+
+- 技能是固定的，不要把某个任务的专属要求写死在技能里。任务长期需要的输出格式、上下文来源、禁止事项、通知方式，写在工作目录的 `AGENTS.md`；Pi 启动时会读取当前目录及其父目录的 `AGENTS.md`。
+- 推荐单独创建一个专用的 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接拿业务代码仓库当任务工作目录；容器里路径相同。
+- 任务 prompt 只写当次目标、目标仓库或路径和特殊限制。当前目录不是业务仓库时，要在 prompt 里写清楚目标仓库路径，不要假设当前目录就是仓库。
+- 不要在 `AGENTS.md`、`description` 或 prompt 里写密钥、token、密码或生产查询结果。
+
 ## 约束
 
-- `prompt` 只写任务要求，不要放密钥。它会被网关写入宿主文件，通过标准输入传给新的 `pi` 进程。
+- `prompt` 只写当次任务要求，不要放密钥。它会被网关写入宿主文件，通过标准输入传给新的 `pi` 进程。
+- 可选字段 `name`（1-60 字符）、`description`（1-200 字符）和 `slug`（1-20 个小写字母、数字或连字符，不能以连字符开头或结尾）。`description` 说明用途和原因；周期任务有 `slug` 时 DAG 名是 `agent-cron-<slug>-<任务 id 前 8 位>`，DAG description 是 `name：description`。列表和详情返回这三个字段。
 - `schedule` 可省略。省略时创建一次性任务，立即触发一次；所有一次性任务复用固定 DAG `agent-once`，每次运行有独立 `run_id`，prompt 按 `DAG_RUN_ID` 读取。传入 `schedule` 时创建周期任务，格式为 5 段 cron：分钟、小时、日期、月份、星期。只支持数字、`*`、列表、范围和步长，星期范围是 0-6（0 是周日），例如 `0 9 * * 1-5`、`*/15 * * * *`；不支持 `@daily` 或英文星期名。
 - 周期任务创建后状态是 `scheduled`，不会立即运行。列表和详情里的 `kind` 是 `once` 或 `periodic`，`schedule` 保存 cron 表达式，`run_id`、`run_status` 表示最近一次运行。
 - 周期任务某次运行失败只体现在 `run_status`，不会停掉调度，也不会自动重试。

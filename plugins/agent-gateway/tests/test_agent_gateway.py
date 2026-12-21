@@ -203,6 +203,85 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), "daily check")
         self.assertEqual(stat.S_IMODE(prompt_file.stat().st_mode), 0o600)
 
+    def test_create_periodic_task_with_name_slug_and_description(self):
+        view = self.gateway.create_task(
+            {
+                "prompt": "检查仓库并汇报",
+                "name": "仓库工作日巡检",
+                "slug": "repo-weekday-check",
+                "description": "工作日 9 点检查仓库提交、测试和文档一致性",
+                "schedule": "0 9 * * 1-5",
+            }
+        )
+        self.assertEqual(
+            view["dag_name"],
+            f"agent-cron-repo-weekday-check-{view['id'][:8]}",
+        )
+        self.assertLessEqual(len(view["dag_name"]), 40)
+        self.assertEqual(view["name"], "仓库工作日巡检")
+        self.assertEqual(view["slug"], "repo-weekday-check")
+        self.assertEqual(view["description"], "工作日 9 点检查仓库提交、测试和文档一致性")
+        spec = self.dagu.dags[view["dag_name"]]
+        self.assertIn(
+            "description: '仓库工作日巡检：工作日 9 点检查仓库提交、测试和文档一致性'",
+            spec,
+        )
+        self.assertNotIn("检查仓库并汇报", spec)
+
+    def test_create_task_description_escapes_yaml_quote(self):
+        view = self.gateway.create_task(
+            {
+                "prompt": "hi",
+                "name": "It's 巡检",
+                "slug": "quote-test",
+                "description": "A's 描述",
+                "schedule": "0 9 * * *",
+            }
+        )
+        spec = self.dagu.dags[view["dag_name"]]
+        self.assertIn("description: 'It''s 巡检：A''s 描述'", spec)
+
+    def test_create_once_task_keeps_metadata_in_view_only(self):
+        view = self.gateway.create_task(
+            {
+                "prompt": "hi",
+                "name": "一次性检查",
+                "slug": "once-check",
+                "description": "只跑一次",
+            }
+        )
+        self.assertEqual(view["dag_name"], "agent-once")
+        self.assertEqual(view["name"], "一次性检查")
+        self.assertEqual(view["slug"], "once-check")
+        self.assertEqual(view["description"], "只跑一次")
+        spec = self.dagu.dags["agent-once"]
+        self.assertIn("description: 'cyolo 网关一次性任务'", spec)
+        self.assertNotIn("只跑一次", spec)
+
+    def test_rejects_invalid_name_description_and_slug(self):
+        bad_payloads = (
+            {"name": ""},
+            {"name": "x" * 61},
+            {"name": "a\nb"},
+            {"name": "a@@b"},
+            {"description": ""},
+            {"description": "x" * 201},
+            {"description": "a\rb"},
+            {"slug": ""},
+            {"slug": "Bad"},
+            {"slug": "-bad"},
+            {"slug": "bad-"},
+            {"slug": "a_b"},
+            {"slug": "x" * 21},
+            {"slug": None},
+        )
+        for extra in bad_payloads:
+            with self.subTest(extra=extra):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", **extra})
+                self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.dagu.created, [])
+
     def test_rejects_invalid_schedule_and_unknown_fields(self):
         for bad in (
             "* * * *",
@@ -499,6 +578,9 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(view["kind"], "once")
         self.assertIsNone(view["schedule"])
         self.assertEqual(view["state"], "succeeded")
+        self.assertEqual(view["name"], "一次性任务")
+        self.assertIsNone(view["slug"])
+        self.assertIsNone(view["description"])
 
     def test_create_failure_is_marked_failed(self):
         self.dagu.fail_create = True

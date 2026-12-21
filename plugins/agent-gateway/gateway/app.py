@@ -6,6 +6,7 @@ HTTP 层只做鉴权和解析，任务校验、状态机和 Dagu 调用都在这
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,9 @@ FAILED_RUN_STATUSES = (
     "rejected",
     "partially_succeeded",
 )
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
+NAME_MAX_LEN = 60
+DESCRIPTION_MAX_LEN = 200
 
 
 class GatewayError(RuntimeError):
@@ -44,6 +48,32 @@ class GatewayError(RuntimeError):
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _validate_task_text(value, field, max_len):
+    if not isinstance(value, str):
+        raise GatewayError(400, "bad_request", f"{field} 必须是字符串")
+    text = value.strip()
+    if not text:
+        raise GatewayError(400, "bad_request", f"{field} 不能为空")
+    if len(text) > max_len:
+        raise GatewayError(400, "bad_request", f"{field} 长度不能超过 {max_len}")
+    if any(ord(ch) < 32 or ch == "\x7f" for ch in text) or "@@" in text:
+        raise GatewayError(400, "bad_request", f"{field} 包含不允许的字符")
+    return text
+
+
+def _validate_slug(value):
+    if not isinstance(value, str):
+        raise GatewayError(400, "bad_request", "slug 必须是字符串")
+    slug = value.strip()
+    if not SLUG_RE.match(slug):
+        raise GatewayError(
+            400,
+            "bad_request",
+            "slug 只能包含小写字母、数字和连字符，不能以连字符开头或结尾，最长 20 个字符",
+        )
+    return slug
 
 
 def _under_root(path, roots):
@@ -187,11 +217,15 @@ class Gateway:
         return run_status, dagu_error
 
     def _view(self, task, run_status=None, dagu_error=None):
+        kind = self._kind(task)
         view = {
             "id": task["id"],
+            "name": task.get("name") or ("一次性任务" if kind == "once" else "周期任务"),
+            "slug": task.get("slug"),
+            "description": task.get("description"),
             "dag_name": task["dag_name"],
             "profile": task["profile"],
-            "kind": self._kind(task),
+            "kind": kind,
             "schedule": task.get("schedule"),
             "state": task["state"],
             "run_id": task.get("run_id"),
@@ -210,7 +244,9 @@ class Gateway:
     def create_task(self, payload):
         if not isinstance(payload, dict):
             raise GatewayError(400, "bad_request", "请求体必须是 JSON 对象")
-        unknown = sorted(set(payload) - {"prompt", "profile", "schedule"})
+        unknown = sorted(
+            set(payload) - {"prompt", "profile", "schedule", "name", "slug", "description"}
+        )
         if unknown:
             raise GatewayError(
                 400,
@@ -229,6 +265,17 @@ class Gateway:
                 schedule = validate_cron(payload["schedule"])
             except ValueError as exc:
                 raise GatewayError(400, "bad_request", str(exc)) from None
+        name = None
+        if "name" in payload:
+            name = _validate_task_text(payload["name"], "name", NAME_MAX_LEN)
+        description = None
+        if "description" in payload:
+            description = _validate_task_text(
+                payload["description"], "description", DESCRIPTION_MAX_LEN
+            )
+        slug = None
+        if "slug" in payload:
+            slug = _validate_slug(payload["slug"])
         profile_name = payload.get("profile") or "pi-default"
         profile = (self.config.get("profiles") or {}).get(profile_name)
         if profile is None:
@@ -239,13 +286,31 @@ class Gateway:
 
         task_id = secrets.token_hex(6)
         kind = "periodic" if schedule is not None else "once"
-        dag_name = f"agent-cron-{task_id}" if schedule is not None else ONCE_DAG_NAME
+        if kind == "periodic":
+            dag_name = (
+                f"agent-cron-{slug}-{task_id[:8]}"
+                if slug
+                else f"agent-cron-{task_id}"
+            )
+        else:
+            dag_name = ONCE_DAG_NAME
+        display_name = name or ("一次性任务" if kind == "once" else "周期任务")
+        if kind == "periodic":
+            dag_description = (
+                f"{display_name}：{description}" if description else display_name
+            )
+        else:
+            # 固定共享 DAG 的 description 不随单个任务变化。
+            dag_description = "cyolo 网关一次性任务"
         run_id = task_id if schedule is None else None
         self._assert_agent_dag(dag_name)
         prompt_path = self._write_prompt(task_id, prompt_bytes)
         created = _now()
         task = {
             "id": task_id,
+            "name": display_name,
+            "slug": slug,
+            "description": description,
             "dag_name": dag_name,
             "profile": profile_name,
             "kind": kind,
@@ -264,6 +329,7 @@ class Gateway:
                 profile_cfg=profile,
                 settings=self.config,
                 schedule=schedule,
+                description=dag_description,
             )
         except TemplateError as exc:
             raise GatewayError(500, "template_error", str(exc)) from None

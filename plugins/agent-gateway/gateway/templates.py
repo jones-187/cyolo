@@ -13,9 +13,10 @@ from .cron import validate_cron
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,24}$")
 ONCE_DAG_NAME = "agent-once"
 ONCE_DAG_NAME_RE = re.compile(r"^agent-once(?:-[a-z0-9-]{1,24})?$")
-CRON_DAG_NAME_RE = re.compile(r"^agent-cron-[a-z0-9-]{1,24}$")
+# 总长度不超过 Dagu 的 40 字符限制；旧名 agent-cron-<id> 仍匹配。
+CRON_DAG_NAME_RE = re.compile(r"^agent-cron-[a-z0-9][a-z0-9-]{0,28}$")
 DAG_NAME_RE = re.compile(
-    r"^(?:agent-once(?:-[a-z0-9-]{1,24})?|agent-cron-[a-z0-9-]{1,24})$"
+    r"^(?:agent-once(?:-[a-z0-9-]{1,24})?|agent-cron-[a-z0-9][a-z0-9-]{0,28})$"
 )
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
@@ -37,8 +38,26 @@ def _safe_path(value, label):
     return value
 
 
+def _yaml_quote(value, label):
+    if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
+        raise TemplateError(f"{label} 不合法")
+    if any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+        raise TemplateError(f"{label} 不合法")
+    if "@@" in value:
+        raise TemplateError(f"{label} 不合法")
+    return "'" + value.replace("'", "''") + "'"
+
+
 def render_pi_task(
-    template_name, *, task_id, dag_name, state_dir, profile_cfg, settings, schedule=None
+    template_name,
+    *,
+    task_id,
+    dag_name,
+    state_dir,
+    profile_cfg,
+    settings,
+    schedule=None,
+    description=None,
 ):
     """渲染一份一次性或周期 pi 任务的 DAG YAML。"""
     validate_task_id(task_id)
@@ -57,11 +76,14 @@ def render_pi_task(
         template_path = TEMPLATE_DIR / f"{template_name}-cron.yaml.tmpl"
     if not template_path.is_file():
         raise TemplateError(f"找不到模板：{template_name}")
+    if description is None:
+        description = "cyolo 网关周期任务" if schedule is not None else "cyolo 网关一次性任务"
 
     prompt_dir = Path(state_dir) / "prompts"
     prompt_path = prompt_dir / f"{task_id}.txt"
     values = {
         "@@DAG_NAME@@": dag_name,
+        "@@DESCRIPTION@@": _yaml_quote(description, "description"),
         "@@QUEUE@@": _safe_path(settings["queue"], "queue"),
         "@@RETENTION_DAYS@@": str(int(settings["history_retention_days"])),
         "@@HOST_WORKDIR@@": _safe_path(settings["host_workdir"], "host_workdir"),

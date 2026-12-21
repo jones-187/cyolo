@@ -2,7 +2,7 @@
   "listen_host": "172.18.0.1",
   "listen_port": 8765,
   "state_dir": "/path/to/state/cyolo-agent-gateway",
-  "runtime_dir": "/path/to/cyolo/runtime/agent-gateway",
+  "runtime_dir": "/path/to/agent-tasks",
   "token_file": "/path/to/state/cyolo-agent-gateway/token",
   "dagu_url": "http://127.0.0.1:8080/api/v1",
   "dagu_api_key_file": "/path/to/state/cyolo-agent-gateway/dagu-api-key",
@@ -11,7 +11,7 @@
   "history_retention_days": 90,
   "prompt_max_bytes": 65536,
   "step_timeout_sec": 1800,
-  "host_workdir": "/path/to/cyolo",
+  "host_workdir": "/path/to/agent-tasks",
   "allowed_cwd_roots": [
     "/path/to/projects",
     "/tmp"
@@ -19,7 +19,7 @@
   "profiles": {
     "pi-default": {
       "template": "pi-default",
-      "cwd": "/path/to/cyolo"
+      "cwd": "/path/to/agent-tasks"
     }
   },
   "headless_script": "/path/to/cyolo/plugins/agent-gateway/bin/cyolo-headless-pi.sh",
