@@ -29,13 +29,25 @@
    npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
    ```
 
-3. 本地 `pi/docker-compose.override.yml` 只需要 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`。网关 token 由宿主入口读入环境变量，再复用核心透传逻辑带进容器，不挂载文件。
+3. 创建专用 Pi 工作目录，并在其中写 `AGENTS.md`，见下一节。
 
-## 任务名称与专用工作目录
+4. 本地 `pi/docker-compose.override.yml` 只需要 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`。网关 token 由宿主入口读入环境变量，再复用核心透传逻辑带进容器，不挂载文件。
+
+## 专用 Pi 工作目录与 AGENTS.md
+
+Skill 是固定的，只写接口和固定约束，不能承载每个任务的灵活要求。
+
+- 推荐单独创建一个专用 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接使用业务代码仓库。
+- 在该目录写一个 `AGENTS.md`，放通用约定和灵活要求：输出格式、只读范围、目标仓库说明、报告保存位置、通知方式、禁止事项等。
+- 把网关配置的 `profiles.pi-default.cwd`、`host_workdir` 和 `runtime_dir` 指向这个目录；容器挂载了 `$HOME/projects`，宿主和容器使用同一路径。
+- 任务 prompt 只写当次目标、目标仓库路径和特殊限制。当前目录不是业务仓库时，不能在 prompt 里假设当前目录就是目标仓库。
+- `AGENTS.md`、任务描述和 prompt 都不要写密钥、token、密码或生产查询结果。
+
+示例工作目录约定和完整说明见 `docs/dagu-agent-gateway.md` 的「专用工作目录与 AGENTS.md」。
+
+## 任务名称与描述
 
 创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成可读 DAG 名，例如 `agent-cron-repo-weekday-check-f988fdca`，并把名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。
-
-任务专属的灵活要求不要写进 Skill。推荐单独创建一个专用 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，把通用约定和灵活要求写在其中的 `AGENTS.md`；任务 prompt 只写当次目标和目标仓库路径。详见 `docs/dagu-agent-gateway.md` 的「专用工作目录与 AGENTS.md」。
 
 ## 查看失败原因与删除
 
