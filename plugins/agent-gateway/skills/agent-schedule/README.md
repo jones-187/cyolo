@@ -1,6 +1,6 @@
 # agent-schedule
 
-在 `cyolo` 容器里通过宿主网关预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务使用 `agent-cron-<slug>-<id>` 或 `agent-cron-<id>`；支持名称、描述、查询状态、运行历史、日志、停用、取消和删除。当前由 `pi-default` 模板执行；任务灵活要求建议写在专用工作目录的 `AGENTS.md`。接口和约束见同目录 `SKILL.md`。
+在 `cyolo` 容器里通过宿主网关预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务使用 `agent-cron-<slug>-<id>` 或 `agent-cron-<id>`；支持名称、描述、查询状态、运行历史、日志、停用、取消和删除。当前由 `pi-default` 模板执行；任务灵活要求建议写在专用工作目录的 `AGENTS.md`。创建任务前会先查 `GET /v1/profiles` 找到 profile 的 `cwd`，再读取该目录的 `AGENTS.md`。接口和约束见同目录 `SKILL.md`。
 
 ## 安装
 

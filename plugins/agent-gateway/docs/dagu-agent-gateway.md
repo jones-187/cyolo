@@ -42,6 +42,7 @@
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
 | `GET` | `/v1/health` | 存活检查，不返回敏感信息 |
+| `GET` | `/v1/profiles` | 返回 profile 名称、模板和工作目录，不返回密钥或其他配置 |
 | `POST` | `/v1/tasks` | 创建任务，请求体只允许 `prompt`、`profile`、`schedule`、`name`、`slug`、`description` |
 | `GET` | `/v1/tasks` | 列表，合并网关索引和 Dagu 运行状态 |
 | `GET` | `/v1/tasks/{id}` | 详情 |
@@ -51,7 +52,7 @@
 | `POST` | `/v1/tasks/{id}/disable` | 仅周期任务：调 Dagu `suspend`，状态标 `disabled`；一次性任务返回 409 `not_supported` |
 | `POST` | `/v1/tasks/{id}/cancel` | 运行中 `stop`，排队中 `dequeue`；周期任务随后 `suspend`，一次性任务不影响共享 DAG |
 
-`profile` 初版只有 `pi-default`；其 `cwd` 应配置为专用 Pi 工作目录，见下面“专用工作目录与 AGENTS.md”。
+`profile` 初版只有 `pi-default`；其 `cwd` 应配置为专用 Pi 工作目录，见下面“专用工作目录与 AGENTS.md”。`GET /v1/profiles` 按名称排序返回 `profiles` 数组，每项只有 `name`、`template`、`cwd`；技能在创建任务前用它找到 `pi-default.cwd`，再读取该目录的 `AGENTS.md`。
 
 - 可选字段 `name`（1-60 字符）、`description`（1-200 字符）和 `slug`（1-20 个小写字母、数字或连字符，不能以连字符开头或结尾）。字段不能包含换行或控制字符；`description` 说明任务用途和原因，会写进 DAG YAML 并显示在 Dagu UI，不能放密钥。
 - 周期任务有 `slug` 时 DAG 名是 `agent-cron-<slug>-<任务 id 前 8 位>`；没有 `slug` 时是 `agent-cron-<任务 id>`。DAG 的 `description` 写成 `name：description`；没传 `description` 时只写 `name`。一次性任务仍共用 `agent-once`，DAG description 固定为 `cyolo 网关一次性任务`，任务名称和描述保存在网关索引里。
@@ -71,6 +72,7 @@
 ## 专用工作目录与 AGENTS.md
 
 - 技能是固定的，不要把某个任务的专属要求写死在技能里。长期通用的要求和灵活约定写在工作目录的 `AGENTS.md`；Pi 启动时会读取当前目录及其父目录的 `AGENTS.md`。
+- 创建任务前，agent 先调用 `GET /v1/profiles` 取 profile 的 `cwd`，再读取 `<cwd>/AGENTS.md`；任务运行时 Pi 的当前目录就是这个 `cwd`，也会自动读取该目录的 `AGENTS.md`。
 - 推荐单独创建一个专用的 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接使用业务代码仓库作为预约任务的工作目录。容器挂载了 `$HOME/projects`，宿主和容器看到同一路径。
 - 把网关配置里的 `host_workdir`、`profiles.pi-default.cwd` 和 `runtime_dir` 指向这个专用目录；示例见 `gateway/config.example.json`。
 - `AGENTS.md` 放通用输出位置、只读边界、通知方式等约定；单次 prompt 只写当次目标、目标仓库路径和特殊限制。任务要读其他仓库时，在 prompt 里写清楚路径，不要假设当前目录就是代码仓库。
@@ -155,8 +157,9 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 历史运行接口：临时 Dagu 实例验证，周期任务可用 `limit` 和 `cursor` 分页，`?run_id=` 能读取旧运行日志；一次性任务传其他任务运行 ID 返回 404。
 - 任务元数据：临时 Dagu 实例验证 `name`、`slug`、`description` 写入周期 DAG 名和 description；40 字符 DAG 名可用，description 单引号和中文正常；一次性任务不覆盖共享 DAG 描述。
 - 专用工作目录：`$HOME/projects/agent-tasks` 已创建 `AGENTS.md`，`pi-default` 的 cwd 指向该目录。
+- Profile 接口：`GET /v1/profiles` 需要认证；返回 `pi-default` 的模板和工作目录，不返回密钥或其他配置；已验证宿主机网关返回当前专用工作目录。
 - 网关调用 Dagu 的删除和运行列表接口已核实：删除 DAG 不会自动删除其运行记录；周期任务删除时先分页收集全部运行并删除。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 41 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 43 项通过。
 
 ## 当前状态与待验证
 

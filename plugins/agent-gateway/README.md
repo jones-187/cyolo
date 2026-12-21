@@ -42,6 +42,7 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 - 把网关配置的 `profiles.pi-default.cwd`、`host_workdir` 和 `runtime_dir` 指向这个目录；容器挂载了 `$HOME/projects`，宿主和容器使用同一路径。
 - 任务 prompt 只写当次目标、目标仓库路径和特殊限制。当前目录不是业务仓库时，不能在 prompt 里假设当前目录就是目标仓库。
 - `AGENTS.md`、任务描述和 prompt 都不要写密钥、token、密码或生产查询结果。
+- 创建任务前，Skill 会调用 `GET /v1/profiles` 取 profile 的 `cwd`，再读取该目录的 `AGENTS.md`；任务运行时 Pi 也会自动读取当前目录的 `AGENTS.md`。
 
 示例工作目录约定和完整说明见 `docs/dagu-agent-gateway.md` 的「专用工作目录与 AGENTS.md」。
 

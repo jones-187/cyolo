@@ -1,8 +1,12 @@
+import json
 import os
 import stat
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from gateway.app import Gateway, GatewayError  # noqa: E402
 from gateway.dagu_client import DaguClient, DaguError  # noqa: E402
+from gateway.server import GatewayHTTPServer, Handler  # noqa: E402
 from gateway.templates import TemplateError, render_pi_task  # noqa: E402
 
 
@@ -651,6 +656,81 @@ class GatewayTest(unittest.TestCase):
         self.gateway.disable_task(second["id"])
         self.assertEqual(len(self.gateway.list_tasks()), 2)
         self.assertEqual(len(self.gateway.list_tasks("disabled")), 1)
+
+    def test_list_profiles_returns_only_name_template_and_cwd(self):
+        self.config["profiles"]["alpha"] = {
+            "template": "pi-default",
+            "cwd": str(self.root / "alpha"),
+        }
+        self.config["token_file"] = "/secret/token"
+        profiles = self.gateway.list_profiles()
+        self.assertEqual([item["name"] for item in profiles], ["alpha", "pi-default"])
+        self.assertEqual(
+            profiles,
+            [
+                {
+                    "name": "alpha",
+                    "template": "pi-default",
+                    "cwd": str(self.root / "alpha"),
+                },
+                {
+                    "name": "pi-default",
+                    "template": "pi-default",
+                    "cwd": str(self.root),
+                },
+            ],
+        )
+
+
+class ProfilesHttpTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.config = make_config(self.root)
+        Path(self.config["dagu_env_file"]).write_text("EXAMPLE_KEY='fake'\n", encoding="utf-8")
+        self.gateway = Gateway(self.config, FakeDagu())
+        self.server = GatewayHTTPServer(
+            ("127.0.0.1", 0), Handler, self.gateway, "test-token", 4096
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self._tmp.cleanup()
+
+    def _get(self, path, token=None):
+        headers = {}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        request = urllib.request.Request(self.base + path, headers=headers)
+        try:
+            with self.opener.open(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+
+    def test_profiles_requires_auth_and_returns_profile_workdir(self):
+        status, _ = self._get("/v1/profiles")
+        self.assertEqual(status, 401)
+        status, payload = self._get("/v1/profiles", "test-token")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload,
+            {
+                "profiles": [
+                    {
+                        "name": "pi-default",
+                        "template": "pi-default",
+                        "cwd": str(self.root),
+                    }
+                ]
+            },
+        )
 
     def test_template_rejects_bad_placeholder(self):
         with self.assertRaises(TemplateError):

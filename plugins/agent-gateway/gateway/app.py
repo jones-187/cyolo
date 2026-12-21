@@ -363,6 +363,17 @@ class Gateway:
         run_status, dagu_error = self._refresh(task)
         return self._view(task, run_status, dagu_error)
 
+    def list_profiles(self):
+        profiles = self.config.get("profiles") or {}
+        return [
+            {
+                "name": name,
+                "template": profile.get("template"),
+                "cwd": profile.get("cwd"),
+            }
+            for name, profile in sorted(profiles.items())
+        ]
+
     def list_tasks(self, state_filter=None):
         items = []
         for task_id in sorted(

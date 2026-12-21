@@ -34,6 +34,9 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks" \
   -H 'Content-Type: application/json' \
   -d '{"profile":"pi-default","name":"仓库工作日巡检","slug":"repo-weekday-check","description":"工作日 9 点检查 cyolo 仓库提交、测试和文档一致性","schedule":"0 9 * * 1-5","prompt":"按当前目录 AGENTS.md 约定，只读检查 ~/projects/jones187/cyolo：查看 git 状态和最近提交，运行插件测试，汇报问题。"}'
 
+# 查看可用 profile 和任务工作目录；创建任务前先查，再读取该目录的 AGENTS.md
+curl --noproxy '*' -sS "$GW/v1/profiles" -H "Authorization: Bearer $TOKEN"
+
 # 列表 / 详情
 curl --noproxy '*' -sS "$GW/v1/tasks" -H "Authorization: Bearer $TOKEN"
 curl --noproxy '*' -sS "$GW/v1/tasks/<id>" -H "Authorization: Bearer $TOKEN"
@@ -61,6 +64,7 @@ curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
 ## 专用工作目录与 AGENTS.md
 
 - 技能是固定的，不要把某个任务的专属要求写死在技能里。任务长期需要的输出格式、上下文来源、禁止事项、通知方式，写在工作目录的 `AGENTS.md`；Pi 启动时会读取当前目录及其父目录的 `AGENTS.md`。
+- 创建任务前，先调用 `GET /v1/profiles` 取要用的 profile 的 `cwd`，再读取 `<cwd>/AGENTS.md`；如果存在，把里面的长期约定纳入本次任务约束。任务运行时的当前目录就是这个 `cwd`，Pi 会自动读取该目录的 `AGENTS.md`；prompt 仍可写“按当前目录 `AGENTS.md` 约定”。
 - 推荐单独创建一个专用的 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接拿业务代码仓库当任务工作目录；容器里路径相同。
 - 任务 prompt 只写当次目标、目标仓库或路径和特殊限制。当前目录不是业务仓库时，要在 prompt 里写清楚目标仓库路径，不要假设当前目录就是仓库。
 - 不要在 `AGENTS.md`、`description` 或 prompt 里写密钥、token、密码或生产查询结果。

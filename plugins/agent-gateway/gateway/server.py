@@ -105,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not self._authorized():
                 return
+            if method == "GET" and path == "/v1/profiles":
+                self._send_json(200, {"profiles": self.server.gateway.list_profiles()})
+                return
             if method == "GET" and path == "/v1/tasks":
                 self._send_json(200, {"tasks": self.server.gateway.list_tasks()})
                 return
