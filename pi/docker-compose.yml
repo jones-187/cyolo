@@ -46,6 +46,8 @@ services:
       - ${HOST_HOME}/.sdkman/candidates/maven/current:/opt/maven:ro
       - ${HOST_HOME}/.sdkman/candidates/java/current:/opt/java:ro
       - ${HOST_HOME}/.m2:${HOST_HOME}/.m2
+      # cyolo-agent-gateway 的 NO_PROXY 和网关地址属于本地专用配置，
+      # 写在 pi/docker-compose.override.yml（不提交），见 plugins/agent-gateway/README.md。
       - pi_yolo_uv_cache:${HOST_HOME}/.cache/uv
     environment:
       HOME: ${HOST_HOME}

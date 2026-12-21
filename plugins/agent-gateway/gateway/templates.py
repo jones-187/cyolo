@@ -1,0 +1,76 @@
+"""固定 pi 模板渲染。
+
+模板里不出现任何 prompt 内容，只出现由网关生成并校验过的任务 id、固定路径和配置值。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .cron import validate_cron
+
+TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,24}$")
+ONCE_DAG_NAME_RE = re.compile(r"^agent-once-[a-z0-9-]{1,24}$")
+CRON_DAG_NAME_RE = re.compile(r"^agent-cron-[a-z0-9-]{1,24}$")
+DAG_NAME_RE = re.compile(r"^agent-(?:once|cron)-[a-z0-9-]{1,24}$")
+
+TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+
+
+class TemplateError(ValueError):
+    pass
+
+
+def validate_task_id(task_id):
+    if not TASK_ID_RE.match(task_id):
+        raise TemplateError("任务 id 不合法")
+    return task_id
+
+
+def _safe_path(value, label):
+    if not isinstance(value, str) or not value or "\n" in value or "'" in value:
+        raise TemplateError(f"{label} 不合法")
+    return value
+
+
+def render_pi_task(
+    template_name, *, task_id, dag_name, state_dir, profile_cfg, settings, schedule=None
+):
+    """渲染一份一次性或周期 pi 任务的 DAG YAML。"""
+    validate_task_id(task_id)
+    normalized_schedule = None
+    if schedule is None:
+        if not ONCE_DAG_NAME_RE.match(dag_name):
+            raise TemplateError("一次性任务的 DAG 名必须使用 agent-once- 前缀")
+        template_path = TEMPLATE_DIR / f"{template_name}.yaml.tmpl"
+    else:
+        if not CRON_DAG_NAME_RE.match(dag_name):
+            raise TemplateError("周期任务的 DAG 名必须使用 agent-cron- 前缀")
+        try:
+            normalized_schedule = validate_cron(schedule)
+        except ValueError as exc:
+            raise TemplateError(str(exc)) from None
+        template_path = TEMPLATE_DIR / f"{template_name}-cron.yaml.tmpl"
+    if not template_path.is_file():
+        raise TemplateError(f"找不到模板：{template_name}")
+
+    prompt_path = Path(state_dir) / "prompts" / f"{task_id}.txt"
+    values = {
+        "@@DAG_NAME@@": dag_name,
+        "@@QUEUE@@": _safe_path(settings["queue"], "queue"),
+        "@@RETENTION_DAYS@@": str(int(settings["history_retention_days"])),
+        "@@HOST_WORKDIR@@": _safe_path(settings["host_workdir"], "host_workdir"),
+        "@@HEADLESS_SCRIPT@@": _safe_path(settings["headless_script"], "headless_script"),
+        "@@CWD@@": _safe_path(profile_cfg["cwd"], "cwd"),
+        "@@PROMPT_PATH@@": _safe_path(str(prompt_path), "prompt_path"),
+        "@@TIMEOUT_SEC@@": str(int(settings["step_timeout_sec"])),
+    }
+    if normalized_schedule is not None:
+        values["@@SCHEDULE@@"] = normalized_schedule
+    text = template_path.read_text(encoding="utf-8")
+    for token, value in values.items():
+        text = text.replace(token, value)
+    if "@@" in text:
+        raise TemplateError("模板还有未替换的占位符")
+    return text

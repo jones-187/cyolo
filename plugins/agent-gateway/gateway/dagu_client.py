@@ -1,0 +1,147 @@
+"""Dagu REST API 适配层。
+
+网关只通过 Dagu 的 REST API 读写 DAG 和运行记录，不直接写 Dagu 的 DAG 目录。
+初版只提供 REST 实现；CLI 兜底只保留接口位置。
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+
+
+class DaguError(RuntimeError):
+    """Dagu API 调用失败。保留 HTTP 状态码和错误码供网关判断。"""
+
+    def __init__(self, message, status=None, code=None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+class DaguClient:
+    """网关依赖的 Dagu 接口。"""
+
+    def create_dag(self, name, spec):
+        raise NotImplementedError
+
+    def get_spec(self, name):
+        raise NotImplementedError
+
+    def set_suspend(self, name, suspend):
+        raise NotImplementedError
+
+    def start_dag(self, name, dag_run_id, labels=None, singleton=True):
+        raise NotImplementedError
+
+    def get_run(self, name, run_id):
+        raise NotImplementedError
+
+    def list_runs(self, name, limit=20):
+        raise NotImplementedError
+
+    def stop_run(self, name, run_id):
+        raise NotImplementedError
+
+    def dequeue_run(self, name, run_id):
+        raise NotImplementedError
+
+
+class RestDaguClient(DaguClient):
+    """通过 Dagu REST API 操作。默认绕过宿主代理直连本机 Dagu。"""
+
+    def __init__(self, base_url, api_key, timeout=15):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+        # 显式禁用代理：宿主 HTTP_PROXY 会把 127.0.0.1 请求也带走。
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _request(self, method, path, body=None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=data,
+            method=method,
+            headers={
+                "Authorization": "Bearer " + self.api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with self._opener.open(request, timeout=self.timeout) as response:
+                raw = response.read().decode("utf-8")
+                return response.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as error:
+            raw = error.read().decode("utf-8", "replace")
+            code = None
+            message = raw[:300] or error.reason
+            try:
+                payload = json.loads(raw)
+                code = payload.get("code")
+                message = payload.get("message") or message
+            except (ValueError, AttributeError):
+                pass
+            raise DaguError(
+                f"Dagu API {method} {path} 返回 {error.code}: {message}",
+                error.code,
+                code,
+            ) from None
+        except urllib.error.URLError as error:
+            raise DaguError(
+                f"无法连接 Dagu API {method} {path}: {error.reason}"
+            ) from None
+
+    def create_dag(self, name, spec):
+        _, payload = self._request("POST", "/dags", {"name": name, "spec": spec})
+        return payload
+
+    def get_spec(self, name):
+        _, payload = self._request("GET", f"/dags/{name}/spec")
+        return payload
+
+    def set_suspend(self, name, suspend):
+        self._request(
+            "POST",
+            f"/dags/{name}/suspend",
+            {"suspend": bool(suspend)},
+        )
+
+    def start_dag(self, name, dag_run_id, labels=None, singleton=True):
+        body = {
+            "dagRunId": dag_run_id,
+            "singleton": bool(singleton),
+        }
+        if labels:
+            body["labels"] = list(labels)
+        _, payload = self._request("POST", f"/dags/{name}/start", body)
+        return payload.get("dagRunId")
+
+    def get_run(self, name, run_id):
+        _, payload = self._request("GET", f"/dag-runs/{name}/{run_id}")
+        return payload.get("dagRunDetails", payload)
+
+    def list_runs(self, name, limit=20):
+        _, payload = self._request("GET", f"/dags/{name}/dag-runs")
+        runs = payload.get("dagRuns") or []
+        return runs[:limit]
+
+    def stop_run(self, name, run_id):
+        self._request("POST", f"/dag-runs/{name}/{run_id}/stop")
+
+    def dequeue_run(self, name, run_id):
+        # Dagu 的 dequeue 接口使用 GET。
+        self._request("GET", f"/dag-runs/{name}/{run_id}/dequeue")
+
+
+class CliDaguClient(DaguClient):
+    """CLI 兜底占位。
+
+    初版不启用：Dagu CLI 远程上下文同样走 REST，且没有创建、更新和 suspend 命令。
+    保留这个类是为了以后需要本机只读排障时，在适配层内部替换实现。
+    """
+
+    def __init__(self, *args, **kwargs):
+        raise NotImplementedError("初版不启用 CLI 兜底，请使用 RestDaguClient。")

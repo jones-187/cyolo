@@ -1,6 +1,7 @@
 # 项目约定
 
 - 本仓库是 cyolo 的事实源。宿主 shell 只保存调用仓库入口的包装函数，不复制业务逻辑。
+- 核心功能留在仓库根入口 `bin/cyolo` 和 `scripts/`；可选功能放在 `plugins/<名称>/`，核心不依赖插件，插件可以依赖核心的共用脚本；插件需要准备环境变量时提供 `plugins/<名称>/bin/cyolo-env.sh`。
 - 本项目维护 Pi Docker YOLO。Claude Code / Codex 入口仅兼容旧实现，必须显示停止维护警告，不改造旧镜像。
 - 文档、错误信息和 Git 提交说明使用简体中文；提交使用 Conventional Commits。
 - 新增或修改带作者字段的注释，作者使用 `zhangxiaofa`；不额外添加作者字段。
@@ -15,6 +16,6 @@
 - 普通启动不隐含构建。Pi 版本不一致立即失败并给出准确更新/应急命令；跳过参数只影响版本检查。
 - 宿主和容器共享 Pi 配置与会话，不恢复已删除的审批扩展，不新增 MCP。生产查询保留人工确认例外。
 - 环境变量使用自动传递加黑名单。只在本次执行中传递，不能生成纳入版本控制的 secret 文件。
-- 只支持终端启动。不要增加无终端支持、自动重试、锁、审批代理或其他未经确认的生产行为。
+- 只支持终端启动。窄例外：仅允许可选插件 `plugins/agent-gateway/` 通过 `plugins/agent-gateway/bin/cyolo-headless-pi.sh` 用 `docker exec -i --user jones pi_yolo_env pi -p --no-session` 无头调用 `pi`，cwd 仅限 `$HOME/projects` 与 `/tmp`，不经过 `bin/cyolo` 的版本检查。其他无终端支持仍禁止；不要增加自动重试、锁、审批代理或其他未经确认的生产行为。
 - 测试通过 `cyolo` 命令入口验证外部行为，Docker 可作为系统边界替身。真实验证不得执行生产 SQL。
 - 修改其他仓库时先核对其规范和已有未提交内容，只提交本次必要修改。

@@ -1,0 +1,18 @@
+# Dagu v2.31.1 配置样例。实际文件在宿主状态目录的 dagu/config.yaml（0600）；按本机状态目录替换 /path/to/state。
+host: 127.0.0.1
+port: 8080
+check_updates: false
+coordinator:
+  enabled: false
+auth:
+  mode: builtin
+  builtin:
+    initial_admin:
+      username: admin
+      # 实际密码文件权限 0600，不放仓库。
+      password_file: /path/to/state/dagu/admin-password.txt
+queues:
+  enabled: true
+  config:
+    - name: agent
+      max_concurrency: 1

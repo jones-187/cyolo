@@ -1,0 +1,19 @@
+[Unit]
+Description=cyolo restricted agent gateway
+After=network-online.target dagu.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_USER
+# 把 YOUR_USER、仓库路径和状态目录换成实际值；%h 由 systemd 解析为 User 的家目录。
+WorkingDirectory=%h/projects/cyolo/plugins/agent-gateway
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+ExecStart=/usr/bin/python3 %h/projects/cyolo/plugins/agent-gateway/gateway/server.py \
+  --config /path/to/state/cyolo-agent-gateway/config.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,342 @@
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from gateway.app import Gateway, GatewayError  # noqa: E402
+from gateway.dagu_client import DaguClient, DaguError  # noqa: E402
+from gateway.templates import TemplateError, render_pi_task  # noqa: E402
+
+
+class FakeDagu(DaguClient):
+    def __init__(self):
+        self.dags = {}
+        self.runs = {}
+        self.created = []
+        self.started = []
+        self.suspended = []
+        self.stopped = []
+        self.dequeued = []
+        self.latest_runs = {}
+        self.fail_create = False
+        self.fail_start = False
+
+    def create_dag(self, name, spec):
+        if self.fail_create:
+            raise DaguError("boom", 500, "internal_error")
+        if name in self.dags:
+            raise DaguError("exists", 409, "already_exists")
+        self.dags[name] = spec
+        self.created.append(name)
+
+    def get_spec(self, name):
+        return {"spec": self.dags.get(name)}
+
+    def set_suspend(self, name, suspend):
+        self.suspended.append((name, suspend))
+
+    def start_dag(self, name, dag_run_id, labels=None, singleton=True):
+        if self.fail_start:
+            raise DaguError("boom", 500, "internal_error")
+        self.started.append((name, dag_run_id, labels, singleton))
+        self.runs[(name, dag_run_id)] = {"statusLabel": "queued"}
+        return dag_run_id
+
+    def get_run(self, name, run_id):
+        return self.runs.get((name, run_id), {"statusLabel": "failed"})
+
+    def list_runs(self, name, limit=20):
+        return list(self.latest_runs.get(name, []))[:limit]
+
+    def stop_run(self, name, run_id):
+        self.stopped.append((name, run_id))
+        self.runs[(name, run_id)] = {"statusLabel": "aborted"}
+
+    def dequeue_run(self, name, run_id):
+        self.dequeued.append((name, run_id))
+
+
+def make_config(root):
+    state = root / "state"
+    runtime = root / "runtime"
+    return {
+        "state_dir": str(state),
+        "runtime_dir": str(runtime),
+        "queue": "agent",
+        "history_retention_days": 90,
+        "prompt_max_bytes": 1024,
+        "step_timeout_sec": 1800,
+        "host_workdir": str(root),
+        "headless_script": str(ROOT / "bin/cyolo-headless-pi.sh"),
+        "allowed_cwd_roots": [str(root), "/tmp"],
+        "profiles": {
+            "pi-default": {"template": "pi-default", "cwd": str(root)},
+        },
+    }
+
+
+class GatewayTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.config = make_config(self.root)
+        self.dagu = FakeDagu()
+        self.gateway = Gateway(self.config, self.dagu)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_create_task_keeps_prompt_out_of_dag_spec(self):
+        prompt = 'run $(touch /tmp/pwned); echo "quoted" ${params.x} \'x\''
+        view = self.gateway.create_task({"prompt": prompt})
+        task_id = view["id"]
+        self.assertEqual(view["state"], "running")
+        self.assertEqual(len(self.dagu.created), 1)
+        dag_name = self.dagu.created[0]
+        self.assertTrue(dag_name.startswith("agent-once-"))
+        spec = self.dagu.dags[dag_name]
+        self.assertNotIn(prompt, spec)
+        self.assertNotIn("$(", spec)
+        self.assertNotIn("params.x", spec)
+        self.assertIn("bin/cyolo-headless-pi.sh", spec)
+        self.assertIn("--workdir", spec)
+        self.assertNotIn("NEWAPI_API_KEY", spec)
+        self.assertIn("hist_retention_days: 90", spec)
+        self.assertIn("queue: agent", spec)
+        self.assertEqual(self.dagu.started[0][3], True)
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{task_id}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), prompt)
+        mode = stat.S_IMODE(prompt_file.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
+    def test_create_periodic_task_uses_cron_prefix_and_schedule(self):
+        schedule = "0 9 * * 1-5"
+        view = self.gateway.create_task({"prompt": "daily check", "schedule": schedule})
+        self.assertEqual(view["kind"], "periodic")
+        self.assertEqual(view["schedule"], schedule)
+        self.assertEqual(view["state"], "scheduled")
+        self.assertIsNone(view["run_id"])
+        self.assertIn("run_status", view)
+        self.assertIsNone(view["run_status"])
+        self.assertEqual(len(self.dagu.created), 1)
+        dag_name = self.dagu.created[0]
+        self.assertTrue(dag_name.startswith("agent-cron-"))
+        self.assertEqual(self.dagu.started, [])
+        spec = self.dagu.dags[dag_name]
+        self.assertIn('schedule: "0 9 * * 1-5"', spec)
+        self.assertNotIn("daily check", spec)
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "daily check")
+        self.assertEqual(stat.S_IMODE(prompt_file.stat().st_mode), 0o600)
+
+    def test_rejects_invalid_schedule_and_unknown_fields(self):
+        for bad in (
+            "* * * *",
+            "@daily",
+            "60 * * * *",
+            "0 24 * * *",
+            "* * 0 * *",
+            "* * * 13 *",
+            "* * * * 7",
+            "* * * * 8",
+            "*/0 * * * *",
+            "1-2-3 * * * *",
+            "a * * * *",
+            "",
+            None,
+        ):
+            with self.subTest(schedule=bad):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.create_task({"prompt": "hi", "schedule": bad})
+                self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task({"prompt": "hi", "foo": 1})
+        self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(GatewayError):
+            self.gateway.create_task({"prompt": "hi", "profile": "other"})
+        with self.assertRaises(GatewayError):
+            self.gateway.create_task({"prompt": ""})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task({"prompt": "x" * 2000})
+        self.assertEqual(ctx.exception.status, 413)
+
+    def test_periodic_task_refreshes_latest_run_status_without_stopping_schedule(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "*/5 * * * *"})
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"},
+            {"dagRunId": "run-0", "statusLabel": "failed"},
+        ]
+        detail = self.gateway.get_task(view["id"])
+        self.assertEqual(detail["state"], "scheduled")
+        self.assertEqual(detail["run_id"], "run-1")
+        self.assertEqual(detail["run_status"], "succeeded")
+        self.dagu.latest_runs[dag_name] = [{"dagRunId": "run-2", "statusLabel": "failed"}]
+        failed = self.gateway.get_task(view["id"])
+        self.assertEqual(failed["state"], "scheduled")
+        self.assertEqual(failed["run_id"], "run-2")
+        self.assertEqual(failed["run_status"], "failed")
+        self.assertEqual(self.dagu.started, [])
+
+    def test_periodic_disable_suspends_and_keeps_history(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        disabled = self.gateway.disable_task(view["id"])
+        self.assertEqual(disabled["state"], "disabled")
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        again = self.gateway.disable_task(view["id"])
+        self.assertEqual(again["state"], "disabled")
+
+    def test_periodic_cancel_stops_latest_run_and_suspends(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        self.dagu.latest_runs[view["dag_name"]] = [
+            {"dagRunId": "run-active", "statusLabel": "running"}
+        ]
+        cancelled = self.gateway.cancel_task(view["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(self.dagu.stopped, [(view["dag_name"], "run-active")])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+
+    def test_periodic_cancel_queued_latest_run_dequeues(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        self.dagu.latest_runs[view["dag_name"]] = [
+            {"dagRunId": "run-queued", "statusLabel": "queued"}
+        ]
+        cancelled = self.gateway.cancel_task(view["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(self.dagu.dequeued, [(view["dag_name"], "run-queued")])
+        self.assertEqual(self.dagu.stopped, [])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+
+    def test_legacy_task_without_kind_is_treated_as_once(self):
+        task_id = "legacy123"
+        dag_name = f"agent-once-{task_id}"
+        self.gateway.store.tasks[task_id] = {
+            "id": task_id,
+            "dag_name": dag_name,
+            "profile": "pi-default",
+            "state": "running",
+            "run_id": f"{task_id}-r1",
+            "created_at": "2026-12-21T00:00:00+00:00",
+            "updated_at": "2026-12-21T00:00:00+00:00",
+        }
+        self.dagu.runs[(dag_name, f"{task_id}-r1")] = {"statusLabel": "succeeded"}
+        view = self.gateway.get_task(task_id)
+        self.assertEqual(view["kind"], "once")
+        self.assertIsNone(view["schedule"])
+        self.assertEqual(view["state"], "succeeded")
+
+    def test_create_failure_is_marked_failed(self):
+        self.dagu.fail_create = True
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task({"prompt": "hi"})
+        self.assertEqual(ctx.exception.status, 502)
+        tasks = self.gateway.list_tasks()
+        self.assertEqual(tasks[0]["state"], "failed")
+        self.assertEqual(self.dagu.started, [])
+
+    def test_disable_is_idempotent_and_keeps_state(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        task_id = view["id"]
+        disabled = self.gateway.disable_task(task_id)
+        self.assertEqual(disabled["state"], "disabled")
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+        again = self.gateway.disable_task(task_id)
+        self.assertEqual(again["state"], "disabled")
+        self.dagu.runs[(view["dag_name"], view["run_id"])] = {"statusLabel": "succeeded"}
+        refreshed = self.gateway.get_task(task_id)
+        self.assertEqual(refreshed["state"], "disabled")
+
+    def test_cancel_queued_dequeues_and_suspends(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        cancelled = self.gateway.cancel_task(view["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(self.dagu.dequeued, [(view["dag_name"], view["run_id"])])
+        self.assertEqual(self.dagu.stopped, [])
+        self.assertEqual(self.dagu.suspended, [(view["dag_name"], True)])
+
+    def test_cancel_running_stops(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        self.dagu.runs[(view["dag_name"], view["run_id"])] = {"statusLabel": "running"}
+        cancelled = self.gateway.cancel_task(view["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(self.dagu.stopped, [(view["dag_name"], view["run_id"])])
+
+    def test_failed_run_maps_to_failed_without_retry(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        self.dagu.runs[(view["dag_name"], view["run_id"])] = {"statusLabel": "failed"}
+        detail = self.gateway.get_task(view["id"])
+        self.assertEqual(detail["state"], "failed")
+        self.assertEqual(len(self.dagu.started), 1)
+
+    def test_only_agent_prefix_is_operated(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        self.gateway.store.tasks[view["id"]]["dag_name"] = "other-task"
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task(view["id"])
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertEqual(self.gateway.list_tasks(), [])
+
+    def test_list_filter_by_state(self):
+        self.gateway.create_task({"prompt": "one"})
+        second = self.gateway.create_task({"prompt": "two"})
+        self.gateway.disable_task(second["id"])
+        self.assertEqual(len(self.gateway.list_tasks()), 2)
+        self.assertEqual(len(self.gateway.list_tasks("disabled")), 1)
+
+    def test_template_rejects_bad_placeholder(self):
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                task_id="bad id",
+                dag_name="agent-once-abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                task_id="abc",
+                dag_name="other-abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                task_id="abc",
+                dag_name="agent-once-abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+                schedule="0 9 * * *",
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                task_id="abc",
+                dag_name="agent-cron-abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                task_id="abc",
+                dag_name="agent-cron-abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+                schedule="@daily",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

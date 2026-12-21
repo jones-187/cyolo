@@ -2,6 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+# shellcheck source=../scripts/cyolo_env.sh
+source "$SCRIPT_DIR/scripts/cyolo_env.sh"
 HOST_HOME=$HOME
 HOST_USER=$(id -un)
 HOST_UID=$(id -u)
@@ -108,8 +110,7 @@ done
 
 cwd=$(pwd -P)
 projects_root=$(realpath -m -- "$HOST_HOME/projects")
-under_root() { [[ $1 == "$2" || $1 == "$2"/* ]]; }
-if ! under_root "$cwd" "$projects_root" && ! under_root "$cwd" /tmp && ! under_root "$cwd" "$SCRIPT_DIR"; then
+if ! cyolo_path_under_root "$cwd" "$projects_root" && ! cyolo_path_under_root "$cwd" /tmp && ! cyolo_path_under_root "$cwd" "$SCRIPT_DIR"; then
     die "当前目录没有固定映射：$cwd。请进入 ~/projects、/tmp 或 cyolo 项目及其子目录。"
 fi
 
@@ -205,17 +206,8 @@ if [[ $container_version != "$host_version" ]]; then
     printf '警告：显式跳过版本差异，宿主=%s，容器=%s；旧版 Pi 将读取共享配置。\n' "$host_version" "$container_version" >&2
 fi
 
-env_args=()
-while IFS= read -r name; do
-    case $name in
-        HOME|USER|LOGNAME|PATH|PWD|OLDPWD|SHELL|SHLVL|_|HOSTNAME|HOST_HOME|HOST_USER|HOST_UID|HOST_GID|PROJECT_PATH|CYOLO_ROOT|PI_VERSION|MODSEARCH_PACKAGE_DIR|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|CDPATH) continue ;;
-        NVM_*|SDKMAN_*|JAVA_HOME|MAVEN_HOME|M2_HOME|NODE_PATH|NODE_OPTIONS|PYTHONHOME|PYTHONPATH|VIRTUAL_ENV|CONDA_PREFIX|LD_PRELOAD|LD_LIBRARY_PATH) continue ;;
-        XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|SSH_AUTH_SOCK|DISPLAY|WAYLAND_DISPLAY|TMPDIR|TMP|TEMP) continue ;;
-        PI_CODING_AGENT_DIR|PI_CODING_AGENT_SESSION_DIR|UV_CACHE_DIR|UV_TOOL_DIR|UV_TOOL_BIN_DIR|UV_PYTHON|UV_PYTHON_INSTALL_DIR|UV_PYTHON_DOWNLOADS) continue ;;
-        GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_SSH|GIT_SSH_COMMAND) continue ;;
-    esac
-    [[ $name =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] && env_args+=(--env "$name")
-done < <(compgen -e)
+cyolo_load_plugin_env "$SCRIPT_DIR"
+cyolo_env_args
 
 exec docker exec -it --user "$HOST_USER" --workdir "$cwd" \
-    "${env_args[@]}" "$CONTAINER" pi "${args[@]}"
+    "${CYOLO_ENV_ARGS[@]}" "$CONTAINER" pi "${args[@]}"

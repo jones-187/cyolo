@@ -1,0 +1,10 @@
+name: @@DAG_NAME@@
+description: cyolo 网关一次性任务
+queue: @@QUEUE@@
+hist_retention_days: @@RETENTION_DAYS@@
+working_dir: @@HOST_WORKDIR@@
+steps:
+  - id: wake_pi
+    run: |
+      '@@HEADLESS_SCRIPT@@' --workdir '@@CWD@@' < '@@PROMPT_PATH@@'
+    timeout_sec: @@TIMEOUT_SEC@@

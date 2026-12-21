@@ -1,0 +1,346 @@
+"""网关业务逻辑。
+
+HTTP 层只做鉴权和解析，任务校验、状态机和 Dagu 调用都在这里。
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .cron import validate_cron
+from .dagu_client import DaguError
+from .store import TaskStore
+from .templates import (
+    DAG_NAME_RE,
+    TASK_ID_RE,
+    TemplateError,
+    render_pi_task,
+)
+
+TERMINAL_STOPPED_STATES = ("disabled", "cancelled")
+ACTIVE_RUN_STATUSES = ("queued", "running", "waiting")
+FAILED_RUN_STATUSES = (
+    "failed",
+    "aborted",
+    "rejected",
+    "partially_succeeded",
+)
+
+
+class GatewayError(RuntimeError):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _under_root(path, roots):
+    real = os.path.realpath(path)
+    for root in roots:
+        base = os.path.realpath(root)
+        if real == base or real.startswith(base.rstrip("/") + "/"):
+            return True
+    return False
+
+
+class Gateway:
+    def __init__(self, config, dagu_client):
+        self.config = config
+        self.dagu = dagu_client
+        self.state_dir = Path(config["state_dir"]).resolve()
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.state_dir, 0o700)
+        self.prompts_dir = self.state_dir / "prompts"
+        self.prompts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.prompts_dir, 0o700)
+        self.runtime_dir = Path(config["runtime_dir"])
+        self.store = TaskStore(self.state_dir)
+        self._validate_config()
+
+    def _validate_config(self):
+        cfg = self.config
+        roots = cfg.get("allowed_cwd_roots") or []
+        if not roots:
+            raise ValueError("缺少 allowed_cwd_roots")
+        profiles = cfg.get("profiles") or {}
+        if not profiles:
+            raise ValueError("至少需要一个 profile")
+        for name, profile in profiles.items():
+            if not TASK_ID_RE.match(name.replace("_", "-")):
+                raise ValueError(f"profile 名不合法：{name}")
+            if not _under_root(profile["cwd"], roots):
+                raise ValueError(f"profile {name} 的 cwd 不在允许根目录内")
+        if not cfg.get("queue"):
+            raise ValueError("缺少 queue")
+        if not cfg.get("headless_script"):
+            raise ValueError("缺少 headless_script")
+
+    # --- 内部工具 ---
+
+    @staticmethod
+    def _kind(task):
+        return task.get("kind") or "once"
+
+    def _assert_agent_dag(self, dag_name):
+        if not isinstance(dag_name, str) or not DAG_NAME_RE.match(dag_name):
+            raise GatewayError(
+                403,
+                "forbidden_dag",
+                "只允许操作 agent-once- 或 agent-cron- 前缀的任务",
+            )
+
+    def _get_task(self, task_id):
+        if not isinstance(task_id, str) or not TASK_ID_RE.match(task_id):
+            raise GatewayError(400, "bad_request", "任务 id 不合法")
+        task = self.store.tasks.get(task_id)
+        if task is None:
+            raise GatewayError(404, "not_found", "任务不存在")
+        self._assert_agent_dag(task.get("dag_name"))
+        return task
+
+    def _write_prompt(self, task_id, prompt_bytes):
+        path = self.prompts_dir / f"{task_id}.txt"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(prompt_bytes)
+        return path
+
+    @staticmethod
+    def _run_status_label(run):
+        if not isinstance(run, dict):
+            return None
+        label = run.get("statusLabel") or run.get("status")
+        if isinstance(label, (int, float)):
+            return None
+        return label
+
+    def _stop_or_dequeue(self, dag_name, run_id, run_status):
+        if run_status == "queued":
+            self.dagu.dequeue_run(dag_name, run_id)
+        elif run_status in ("running", "waiting"):
+            self.dagu.stop_run(dag_name, run_id)
+
+    def _latest_periodic_run(self, dag_name):
+        runs = self.dagu.list_runs(dag_name, limit=1)
+        if not runs:
+            return None, None
+        latest = runs[0]
+        if not isinstance(latest, dict):
+            return None, None
+        run_id = latest.get("dagRunId") or latest.get("run_id")
+        run_status = self._run_status_label(latest)
+        if run_id and run_status is None:
+            run = self.dagu.get_run(dag_name, run_id)
+            run_status = self._run_status_label(run)
+        return run_id, run_status
+
+    def _refresh(self, task):
+        """从 Dagu 读取最新运行状态；一次性任务更新任务状态，周期任务只刷新最近运行。"""
+        dagu_error = None
+        run_status = None
+        if self._kind(task) == "periodic":
+            try:
+                run_id, run_status = self._latest_periodic_run(task["dag_name"])
+            except DaguError as exc:
+                dagu_error = str(exc)
+            else:
+                if run_id and task.get("run_id") != run_id:
+                    task["run_id"] = run_id
+                    task["updated_at"] = _now()
+                    self.store.save()
+            return run_status, dagu_error
+        if task.get("run_id"):
+            try:
+                run = self.dagu.get_run(task["dag_name"], task["run_id"])
+                run_status = self._run_status_label(run)
+            except DaguError as exc:
+                dagu_error = str(exc)
+        if run_status and task["state"] not in TERMINAL_STOPPED_STATES:
+            if run_status in ACTIVE_RUN_STATUSES:
+                new_state = "running"
+            elif run_status == "succeeded":
+                new_state = "succeeded"
+            elif run_status in FAILED_RUN_STATUSES:
+                new_state = "failed"
+            elif run_status == "not_started":
+                new_state = task["state"]
+            else:
+                new_state = task["state"]
+            if new_state != task["state"]:
+                task["state"] = new_state
+                task["updated_at"] = _now()
+                self.store.save()
+        return run_status, dagu_error
+
+    def _view(self, task, run_status=None, dagu_error=None):
+        view = {
+            "id": task["id"],
+            "dag_name": task["dag_name"],
+            "profile": task["profile"],
+            "kind": self._kind(task),
+            "schedule": task.get("schedule"),
+            "state": task["state"],
+            "run_id": task.get("run_id"),
+            "created_at": task["created_at"],
+            "updated_at": task["updated_at"],
+        }
+        view["run_status"] = run_status
+        if task.get("last_error"):
+            view["last_error"] = task["last_error"]
+        if dagu_error:
+            view["dagu_error"] = dagu_error
+        return view
+
+    # --- 对外操作 ---
+
+    def create_task(self, payload):
+        if not isinstance(payload, dict):
+            raise GatewayError(400, "bad_request", "请求体必须是 JSON 对象")
+        unknown = sorted(set(payload) - {"prompt", "profile", "schedule"})
+        if unknown:
+            raise GatewayError(
+                400,
+                "bad_request",
+                "未知字段：" + ", ".join(unknown),
+            )
+        prompt = payload.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise GatewayError(400, "bad_request", "prompt 必须是非空字符串")
+        prompt_bytes = prompt.encode("utf-8")
+        if len(prompt_bytes) > int(self.config["prompt_max_bytes"]):
+            raise GatewayError(413, "prompt_too_large", "prompt 超过长度上限")
+        schedule = None
+        if "schedule" in payload:
+            try:
+                schedule = validate_cron(payload["schedule"])
+            except ValueError as exc:
+                raise GatewayError(400, "bad_request", str(exc)) from None
+        profile_name = payload.get("profile") or "pi-default"
+        profile = (self.config.get("profiles") or {}).get(profile_name)
+        if profile is None:
+            raise GatewayError(400, "bad_request", "未知 profile")
+
+        task_id = secrets.token_hex(6)
+        kind = "periodic" if schedule is not None else "once"
+        prefix = "agent-cron-" if schedule is not None else "agent-once-"
+        dag_name = f"{prefix}{task_id}"
+        run_id = f"{task_id}-r1" if schedule is None else None
+        self._assert_agent_dag(dag_name)
+        prompt_path = self._write_prompt(task_id, prompt_bytes)
+        created = _now()
+        task = {
+            "id": task_id,
+            "dag_name": dag_name,
+            "profile": profile_name,
+            "kind": kind,
+            "schedule": schedule,
+            "state": "created",
+            "run_id": None,
+            "created_at": created,
+            "updated_at": created,
+        }
+        try:
+            spec = render_pi_task(
+                profile["template"],
+                task_id=task_id,
+                dag_name=dag_name,
+                state_dir=self.state_dir,
+                profile_cfg=profile,
+                settings=self.config,
+                schedule=schedule,
+            )
+        except TemplateError as exc:
+            raise GatewayError(500, "template_error", str(exc)) from None
+
+        self.store.tasks[task_id] = task
+        self.store.save()
+        os.makedirs(self.runtime_dir, mode=0o700, exist_ok=True)
+        try:
+            self.dagu.create_dag(dag_name, spec)
+            if kind == "once":
+                returned = self.dagu.start_dag(
+                    dag_name,
+                    run_id,
+                    labels=["kind=once", f"task={task_id}"],
+                    singleton=True,
+                )
+            else:
+                returned = None
+        except DaguError as exc:
+            task["state"] = "failed"
+            task["last_error"] = "Dagu 调用失败"
+            task["updated_at"] = _now()
+            self.store.save()
+            status = 409 if exc.status == 409 else 502
+            raise GatewayError(status, "dagu_error", "创建或触发 Dagu 任务失败") from None
+        task["run_id"] = returned or run_id
+        task["state"] = "triggered" if kind == "once" else "scheduled"
+        task["updated_at"] = _now()
+        self.store.save()
+        run_status, dagu_error = self._refresh(task)
+        return self._view(task, run_status, dagu_error)
+
+    def list_tasks(self, state_filter=None):
+        items = []
+        for task_id in sorted(
+            self.store.tasks, key=lambda key: self.store.tasks[key]["created_at"], reverse=True
+        ):
+            task = self.store.tasks[task_id]
+            if not DAG_NAME_RE.match(task.get("dag_name", "")):
+                continue
+            run_status, dagu_error = self._refresh(task)
+            view = self._view(task, run_status, dagu_error)
+            if state_filter and view["state"] != state_filter:
+                continue
+            items.append(view)
+        return items
+
+    def get_task(self, task_id):
+        task = self._get_task(task_id)
+        run_status, dagu_error = self._refresh(task)
+        return self._view(task, run_status, dagu_error)
+
+    def disable_task(self, task_id):
+        task = self._get_task(task_id)
+        try:
+            self.dagu.set_suspend(task["dag_name"], True)
+        except DaguError as exc:
+            raise GatewayError(502, "dagu_error", "停用 Dagu 调度失败") from exc
+        if task["state"] != "disabled":
+            task["state"] = "disabled"
+            task["updated_at"] = _now()
+            self.store.save()
+        run_status, dagu_error = self._refresh(task)
+        return self._view(task, run_status, dagu_error)
+
+    def cancel_task(self, task_id):
+        task = self._get_task(task_id)
+        if task["state"] == "cancelled":
+            run_status, dagu_error = self._refresh(task)
+            return self._view(task, run_status, dagu_error)
+        run_status = None
+        try:
+            if self._kind(task) == "periodic":
+                run_id, run_status = self._latest_periodic_run(task["dag_name"])
+                if run_id:
+                    task["run_id"] = run_id
+                    self._stop_or_dequeue(task["dag_name"], run_id, run_status)
+            elif task.get("run_id"):
+                run = self.dagu.get_run(task["dag_name"], task["run_id"])
+                run_status = self._run_status_label(run)
+                self._stop_or_dequeue(task["dag_name"], task["run_id"], run_status)
+            self.dagu.set_suspend(task["dag_name"], True)
+        except DaguError as exc:
+            raise GatewayError(502, "dagu_error", "取消 Dagu 任务失败") from exc
+        task["state"] = "cancelled"
+        task["updated_at"] = _now()
+        self.store.save()
+        return self._view(task, run_status)
