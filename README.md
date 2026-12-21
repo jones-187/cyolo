@@ -110,6 +110,20 @@ modsearch 使用宿主已有包和配置。构建或首次创建容器时，入�
 
 版本不一致时，更新命令是 `cyolo pi --build`；必要时可用 `cyolo pi --allow-version-mismatch` 应急启动。缺少镜像时也必须先显式构建。`cc`、`claude`、`cx`、`codex` 保留旧入口，并显示停止维护警告。
 
+## 开发者说明
+
+克隆仓库后启用提交前钩子：
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+本仓库的 `.githooks/pre-commit` 会先调用全局钩子检查本机路径，再扫描暂存改动里的敏感信息：私钥、常见 token、疑似密钥赋值和敏感文件。命中时只打印文件、行号和类别，不打印具体值。
+
+Git 不会在 clone 时自动启用仓库钩子，每个新 clone 需要执行一次上面的命令。
+
+跳过密钥扫描：`SKIP_SECRET_CHECK=1 git commit ...`；跳过全局路径检查：`SKIP_LOCAL_PATH_CHECK=1 git commit ...`；全部跳过：`git commit --no-verify`。
+
 测试使用标准库和 Docker 边界替身：
 
 ```sh

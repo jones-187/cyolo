@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# cyolo 仓库提交前钩子。
+# 1. 先转发全局钩子，继续检查本机路径等通用规则。
+# 2. 扫描暂存文件名和新增行，拦截敏感 key、token、私钥和疑似密钥赋值。
+# 命中时只输出文件、行号和类别，不打印具体值。
+# 跳过密钥扫描：SKIP_SECRET_CHECK=1 git commit ...；全部跳过：git commit --no-verify
+
+global="${HOME}/.githooks/pre-commit"
+if [[ -x "$global" ]]; then
+    "$global" || exit 1
+fi
+
+[[ "${SKIP_SECRET_CHECK:-0}" == "1" ]] && exit 0
+
+exec python3 - <<'PY'
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PLACEHOLDER_RE = re.compile(
+    r'(?i)(?:fake|example|placeholder|dummy|test|sample|change[_-]?me|'
+    r'redact|your[_-]|replace|\$\{?[A-Za-z_]|<[^>]+>|^\*+$|^x{4,}$)'
+)
+
+PATTERNS = [
+    ('private_key', re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')),
+    ('github_token', re.compile(
+        r'\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b'
+        r'|\bgithub_pat_[A-Za-z0-9_]{20,}\b'
+    )),
+    ('api_key', re.compile(r'\bsk-[A-Za-z0-9_-]{20,}\b')),
+    ('aws_key', re.compile(r'\bAKIA[0-9A-Z]{16}\b')),
+    ('google_api_key', re.compile(r'\bAIza[0-9A-Za-z_-]{20,}\b')),
+    ('slack_token', re.compile(r'\bxox[baprs]-[A-Za-z0-9-]{10,}\b')),
+    ('jwt', re.compile(
+        r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b'
+    )),
+]
+
+BEARER_RE = re.compile(
+    r'(?i)\bBearer\s+(?!<|\$)([A-Za-z0-9._~+/=-]{16,})\b'
+)
+ASSIGN_QUOTED_RE = re.compile(
+    r'''(?i)\b((?:[A-Za-z_][A-Za-z0-9_]*?)?(?:key|token|secret|password|passwd))\s*[:=]\s*(['"])([^'"]{8,})\2'''
+)
+ASSIGN_BARE_RE = re.compile(
+    r'''\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD))\s*=\s*([^\s'"`]+)'''
+)
+SECRET_NAME_RE = re.compile(
+    r'(?i)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|CREDENTIAL|AUTH)'
+)
+HOST_TOKEN_FILES = (
+    Path.home() / '.local' / 'state' / 'cyolo-agent-gateway' / 'token',
+    Path.home() / '.local' / 'state' / 'cyolo-agent-gateway' / 'dagu-api-key',
+    Path.home() / '.local' / 'state' / 'dagu' / 'admin-password.txt',
+)
+
+
+def is_placeholder(value):
+    value = value.strip().strip("'\"")
+    if not value:
+        return True
+    return bool(PLACEHOLDER_RE.search(value))
+
+
+def load_host_secret_values():
+    values = {}
+    env_path = Path.home() / '.config' / 'cyolo' / 'env'
+    if env_path.is_file():
+        try:
+            lines = env_path.read_text(encoding='utf-8', errors='ignore').splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)='(.*)'\s*$", line.strip())
+            if not m:
+                continue
+            key, value = m.group(1), m.group(2)
+            if SECRET_NAME_RE.search(key) and len(value) >= 12 and not is_placeholder(value):
+                values[value] = 'host_env_value'
+    for path in HOST_TOKEN_FILES:
+        if not path.is_file():
+            continue
+        try:
+            value = path.read_text(encoding='utf-8', errors='ignore').strip()
+        except OSError:
+            continue
+        if len(value) >= 12 and not is_placeholder(value):
+            values[value] = 'host_token_file'
+    return values
+
+
+def is_sensitive_path(path):
+    parts = path.replace('\\', '/').split('/')
+    base = parts[-1].lower()
+    if base == '.env.example':
+        return False
+    if base == '.env' or base.startswith('.env.'):
+        return True
+    if any(part.lower() in ('secrets', 'credentials') for part in parts[:-1]):
+        return True
+    if base.endswith(('.pem', '.key', '.p12', '.pfx')):
+        return True
+    if base in {
+        'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519',
+        'dagu-api-key', 'admin-password.txt',
+        'credentials.json', 'secrets.json',
+    }:
+        return True
+    return False
+
+
+def scan_line(line, host_values):
+    categories = set()
+    for name, pattern in PATTERNS:
+        match = pattern.search(line)
+        if match and not is_placeholder(match.group(0)):
+            categories.add(name)
+    for match in BEARER_RE.finditer(line):
+        if not is_placeholder(match.group(1)):
+            categories.add('bearer_token')
+    for pattern in (ASSIGN_QUOTED_RE, ASSIGN_BARE_RE):
+        for match in pattern.finditer(line):
+            value = match.group(match.lastindex)
+            if len(value) >= 8 and not is_placeholder(value):
+                categories.add('secret_assignment')
+    for value, label in host_values.items():
+        if value in line:
+            categories.add(label)
+    return sorted(categories)
+
+
+def main():
+    cmd = [
+        'git', '-c', 'core.quotePath=false', 'diff', '--cached',
+        '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=ACM',
+    ]
+    try:
+        diff = subprocess.check_output(cmd, text=True, errors='replace')
+        names = subprocess.check_output(
+            ['git', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACM'],
+            text=True, errors='replace',
+        ).split('\0')
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f'✗ 敏感信息钩子无法读取暂存改动：{exc}', file=sys.stderr)
+        return 2
+
+    findings = set()
+    for path in names:
+        if path and is_sensitive_path(path):
+            findings.add((path, 0, 'sensitive_filename'))
+
+    host_values = load_host_secret_values()
+    current_file = ''
+    in_hunk = False
+    new_line = 0
+    for line in diff.splitlines():
+        if line.startswith('diff --git '):
+            current_file = ''
+            in_hunk = False
+            continue
+        if line.startswith('@@'):
+            match = re.search(r'\+(\d+)(?:,\d+)?', line)
+            if match:
+                in_hunk = True
+                new_line = int(match.group(1))
+            continue
+        if not in_hunk:
+            if line.startswith('+++ b/'):
+                current_file = line[6:]
+            continue
+        if line.startswith('+'):
+            text = line[1:]
+            for category in scan_line(text, host_values):
+                findings.add((current_file, new_line, category))
+            new_line += 1
+        elif line.startswith(' '):
+            new_line += 1
+
+    if not findings:
+        return 0
+
+    print('✗ 发现疑似敏感内容，已拒绝提交：', file=sys.stderr)
+    for path, line_no, category in sorted(findings):
+        if line_no:
+            print(f'  {path}:{line_no} [{category}]', file=sys.stderr)
+        else:
+            print(f'  {path} [{category}]', file=sys.stderr)
+    print('钩子不打印具体值。确需跳过：SKIP_SECRET_CHECK=1 git commit ...', file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+PY
