@@ -31,6 +31,12 @@
 
 3. 本地 `pi/docker-compose.override.yml` 只需要 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`。网关 token 由宿主入口读入环境变量，再复用核心透传逻辑带进容器，不挂载文件。
 
+## 任务名称与专用工作目录
+
+创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成可读 DAG 名，例如 `agent-cron-repo-weekday-check-f988fdca`，并把名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。
+
+任务专属的灵活要求不要写进 Skill。推荐单独创建一个专用 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，把通用约定和灵活要求写在其中的 `AGENTS.md`；任务 prompt 只写当次目标和目标仓库路径。详见 `docs/dagu-agent-gateway.md` 的「专用工作目录与 AGENTS.md」。
+
 ## 查看失败原因与删除
 
 网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
