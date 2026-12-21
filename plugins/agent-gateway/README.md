@@ -29,13 +29,13 @@
    npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
    ```
 
-3. 创建专用 Pi 工作目录，并在其中写 `AGENTS.md`，见下一节。
+3. （可选）创建专用 Pi 工作目录，并在其中写 `AGENTS.md`，见下一节。
 
 4. 本地 `pi/docker-compose.override.yml` 只需要 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`。网关 token 由宿主入口读入环境变量，再复用核心透传逻辑带进容器，不挂载文件。
 
-## 专用 Pi 工作目录与 AGENTS.md
+## 专用 Pi 工作目录与 AGENTS.md（可选）
 
-Skill 是固定的，只写接口和固定约束，不能承载每个任务的灵活要求。
+Skill 是固定的，只写接口和固定约束，不能承载每个任务的灵活要求。任务有灵活要求时，推荐这样做。
 
 - 推荐单独创建一个专用 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接使用业务代码仓库。
 - 在该目录写一个 `AGENTS.md`，放通用约定和灵活要求：输出格式、只读范围、目标仓库说明、报告保存位置、通知方式、禁止事项等。
