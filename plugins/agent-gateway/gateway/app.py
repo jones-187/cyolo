@@ -287,11 +287,13 @@ class Gateway:
         task_id = secrets.token_hex(6)
         kind = "periodic" if schedule is not None else "once"
         if kind == "periodic":
-            dag_name = (
-                f"agent-cron-{slug}-{task_id[:8]}"
-                if slug
-                else f"agent-cron-{task_id}"
-            )
+            if slug:
+                for existing in self.store.tasks.values():
+                    if self._kind(existing) == "periodic" and existing.get("slug") == slug:
+                        raise GatewayError(409, "slug_conflict", "slug 已被其他周期任务使用")
+                dag_name = f"agent-cron-{slug}"
+            else:
+                dag_name = f"agent-cron-{task_id}"
         else:
             dag_name = ONCE_DAG_NAME
         display_name = name or ("一次性任务" if kind == "once" else "周期任务")

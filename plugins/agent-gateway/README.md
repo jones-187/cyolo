@@ -48,7 +48,7 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 ## 任务名称与描述
 
-创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成可读 DAG 名，例如 `agent-cron-repo-weekday-check-f988fdca`，并把名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。
+创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。
 
 ## 查看失败原因与删除
 

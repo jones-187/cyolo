@@ -37,7 +37,7 @@
 
 ## HTTP 接口
 
-除 `/v1/health` 外都要求 `Authorization: Bearer <token>`。只操作固定一次性 DAG `agent-once`、旧 `agent-once-<id>` 或周期任务 `agent-cron-<slug>-<id>` / `agent-cron-<id>`，不接收调用方指定的 DAG 名。
+除 `/v1/health` 外都要求 `Authorization: Bearer <token>`。只操作固定一次性 DAG `agent-once`、旧 `agent-once-<id>` 或周期任务 `agent-cron-<slug>` / `agent-cron-<id>`，不接收调用方指定的 DAG 名。
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
@@ -55,7 +55,7 @@
 `profile` 初版只有 `pi-default`；其 `cwd` 应配置为专用 Pi 工作目录，见下面“专用工作目录与 AGENTS.md”。`GET /v1/profiles` 按名称排序返回 `profiles` 数组，每项只有 `name`、`template`、`cwd`；技能在创建任务前用它找到 `pi-default.cwd`，再读取该目录的 `AGENTS.md`。
 
 - 可选字段 `name`（1-60 字符）、`description`（1-200 字符）和 `slug`（1-20 个小写字母、数字或连字符，不能以连字符开头或结尾）。字段不能包含换行或控制字符；`description` 说明任务用途和原因，会写进 DAG YAML 并显示在 Dagu UI，不能放密钥。
-- 周期任务有 `slug` 时 DAG 名是 `agent-cron-<slug>-<任务 id 前 8 位>`；没有 `slug` 时是 `agent-cron-<任务 id>`。DAG 的 `description` 写成 `name：description`；没传 `description` 时只写 `name`。一次性任务仍共用 `agent-once`，DAG description 固定为 `cyolo 网关一次性任务`，任务名称和描述保存在网关索引里。
+- 周期任务有 `slug` 时 DAG 名是 `agent-cron-<slug>`；每次定时运行沿用同一个 DAG 名，只更换 `run_id`。同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`，需先删除旧任务。没有 `slug` 时 DAG 名是 `agent-cron-<任务 id>`。DAG 的 `description` 写成 `name：description`；没传 `description` 时只写 `name`。一次性任务仍共用 `agent-once`，DAG description 固定为 `cyolo 网关一次性任务`，任务名称和描述保存在网关索引里。
 - 列表和详情包含 `name`、`slug`、`description`。旧任务没有这些字段时显示默认名称。
 - 不传 `schedule`：创建一次性任务。所有一次性任务复用固定 DAG `agent-once`，每次以唯一 `dagRunId` 通过 `POST /v1/dags/agent-once/start`（`singleton: false`）触发；模板用运行环境里的 `DAG_RUN_ID` 从 `prompts/<run_id>.txt` 读取 prompt。任务状态经 `triggered` 进入 `running` / `succeeded` / `failed`。`/start` 直接启动运行，多个一次性运行并行执行，不排队，也不受 Dagu 队列 `max_concurrency` 限制。
 - 传 `schedule`：创建周期任务，DAG YAML 带顶层 `schedule` 字段，由 Dagu 调度器按 cron 时间触发。创建时不立即触发，任务状态是 `scheduled`。
@@ -155,11 +155,11 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 端到端任务：`76681daad45f` 使用固定 `agent-once` 成功，`stdout` 为 `OK`；并发创建的 `5d759b6bff06`、`a72cea6edcb8`、`bca55768b301` 都成功，输出分别为 A、B、C，时间重叠，确认并行执行。
 - 删除接口：临时 Dagu 实例验证，运行中删除返回 409；一次性任务删除后运行 404，共享 `agent-once` 仍在；周期任务删除后运行和 DAG 都 404。
 - 历史运行接口：临时 Dagu 实例验证，周期任务可用 `limit` 和 `cursor` 分页，`?run_id=` 能读取旧运行日志；一次性任务传其他任务运行 ID 返回 404。
-- 任务元数据：临时 Dagu 实例验证 `name`、`slug`、`description` 写入周期 DAG 名和 description；40 字符 DAG 名可用，description 单引号和中文正常；一次性任务不覆盖共享 DAG 描述。
+- 任务元数据：临时 Dagu 实例验证 `name`、`slug`、`description` 写入周期 DAG 名和 description；有 slug 的周期 DAG 名固定为 `agent-cron-<slug>`，重复 slug 返回 409 `slug_conflict`；40 字符 DAG 名可用，description 单引号和中文正常；一次性任务不覆盖共享 DAG 描述。
 - 专用工作目录：`$HOME/projects/agent-tasks` 已创建 `AGENTS.md`，`pi-default` 的 cwd 指向该目录。
 - Profile 接口：`GET /v1/profiles` 需要认证；返回 `pi-default` 的模板和工作目录，不返回密钥或其他配置；已验证宿主机网关返回当前专用工作目录。
 - 网关调用 Dagu 的删除和运行列表接口已核实：删除 DAG 不会自动删除其运行记录；周期任务删除时先分页收集全部运行并删除。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 43 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 44 项通过。
 
 ## 当前状态与待验证
 

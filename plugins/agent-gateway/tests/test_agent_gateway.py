@@ -218,10 +218,7 @@ class GatewayTest(unittest.TestCase):
                 "schedule": "0 9 * * 1-5",
             }
         )
-        self.assertEqual(
-            view["dag_name"],
-            f"agent-cron-repo-weekday-check-{view['id'][:8]}",
-        )
+        self.assertEqual(view["dag_name"], "agent-cron-repo-weekday-check")
         self.assertLessEqual(len(view["dag_name"]), 40)
         self.assertEqual(view["name"], "仓库工作日巡检")
         self.assertEqual(view["slug"], "repo-weekday-check")
@@ -232,6 +229,26 @@ class GatewayTest(unittest.TestCase):
             spec,
         )
         self.assertNotIn("检查仓库并汇报", spec)
+
+    def test_rejects_duplicate_periodic_slug(self):
+        payload = {
+            "prompt": "first",
+            "slug": "daily-check",
+            "schedule": "0 9 * * *",
+        }
+        first = self.gateway.create_task(payload)
+        self.assertEqual(first["dag_name"], "agent-cron-daily-check")
+        self.gateway.disable_task(first["id"])
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task({**payload, "prompt": "second"})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "slug_conflict")
+        self.assertEqual(len(self.dagu.created), 1)
+        prompt_files = sorted(
+            path.name
+            for path in (Path(self.config["state_dir"]) / "prompts").iterdir()
+        )
+        self.assertEqual(prompt_files, [f"{first['id']}.txt"])
 
     def test_create_task_description_escapes_yaml_quote(self):
         view = self.gateway.create_task(

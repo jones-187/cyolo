@@ -5,7 +5,7 @@ description: 通过宿主 cyolo-agent-gateway 预约、查询运行历史和日�
 
 # 受限调度网关（agent-schedule）
 
-在容器里调用宿主网关，预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务用 `agent-cron-<slug>-<id>` 或 `agent-cron-<id>`；初版只支持 `pi-default` 模板，禁止自动重试。
+在容器里调用宿主网关，预约一次性或周期 agent 任务。一次性任务复用固定 DAG `agent-once`，周期任务用 `agent-cron-<slug>` 或 `agent-cron-<id>`；初版只支持 `pi-default` 模板，禁止自动重试。
 
 ## 前置
 
@@ -72,7 +72,7 @@ curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
 ## 约束
 
 - `prompt` 只写当次任务要求，不要放密钥。它会被网关写入宿主文件，通过标准输入传给新的 `pi` 进程。
-- 可选字段 `name`（1-60 字符）、`description`（1-200 字符）和 `slug`（1-20 个小写字母、数字或连字符，不能以连字符开头或结尾）。`description` 说明用途和原因；周期任务有 `slug` 时 DAG 名是 `agent-cron-<slug>-<任务 id 前 8 位>`，DAG description 是 `name：description`。列表和详情返回这三个字段。
+- 可选字段 `name`（1-60 字符）、`description`（1-200 字符）和 `slug`（1-20 个小写字母、数字或连字符，不能以连字符开头或结尾）。`description` 说明用途和原因；周期任务有 `slug` 时 DAG 名固定为 `agent-cron-<slug>`，每次定时运行沿用同一个 DAG 名，只更换 `run_id`。同一 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。DAG description 是 `name：description`。列表和详情返回这三个字段。
 - `schedule` 可省略。省略时创建一次性任务，立即触发一次；所有一次性任务复用固定 DAG `agent-once`，每次运行有独立 `run_id`，prompt 按 `DAG_RUN_ID` 读取。传入 `schedule` 时创建周期任务，格式为 5 段 cron：分钟、小时、日期、月份、星期。只支持数字、`*`、列表、范围和步长，星期范围是 0-6（0 是周日），例如 `0 9 * * 1-5`、`*/15 * * * *`；不支持 `@daily` 或英文星期名。
 - 周期任务创建后状态是 `scheduled`，不会立即运行。列表和详情里的 `kind` 是 `once` 或 `periodic`，`schedule` 保存 cron 表达式，`run_id`、`run_status` 表示最近一次运行。
 - 周期任务某次运行失败只体现在 `run_status`，不会停掉调度，也不会自动重试。
