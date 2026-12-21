@@ -9,6 +9,7 @@
 - 当前二进制放在 `PATH` 中。系统级 systemd unit 安装后改用 `/usr/local/bin/dagu`。
 - Dagu 监听 `127.0.0.1:8080`，只允许本机网关访问。
 - 网关监听 `172.18.0.1:8765`，容器通过 `host.docker.internal:8765` 访问。
+- 系统级 `dagu.service` 和 `cyolo-agent-gateway.service` 已启用并运行；网关代码改动后重启 `cyolo-agent-gateway.service` 生效。
 - 宿主状态目录：本机位于用户 XDG 状态目录下，下文用“状态目录”表示（未设置 `XDG_STATE_HOME` 时位于家目录的 `.local` 目录内）。
 - Dagu 数据目录：状态目录/dagu/（`DAGU_HOME`）。
 - 网关专用目录：状态目录/cyolo-agent-gateway/（`0700`），容器不挂载。
@@ -89,12 +90,12 @@
 - `AGENTS.md` 已写入窄例外：只允许可选插件 `agent-gateway` 用无头 `pi -p --no-session`，cwd 限 `$HOME/projects` 和 `/tmp`。
 - `cyolo pi --build` 发现容器里有任何 `pi` 进程都会拒绝，包括网关任务。
 - `cyolo clean` 会向全部 `pi` 进程发 SIGTERM，包括网关任务。
-- 互斥没有在 `bin/cyolo` 里加检查，只做文档和 Skill 提示；`bin/cyolo` 只改为共用环境变量逻辑并加载可选插件钩子。执行前先看 `/v1/tasks` 有没有 `running`。
+- 互斥没有在 `bin/cyolo` 里加检查，只做文档和 Skill 提示；`bin/cyolo` 只改为共用环境变量逻辑并加载可选插件钩子。执行前先看 `/v1/tasks` 中各任务的 `run_status` 是否 `running`；周期任务的 `state` 始终是 `scheduled`。
 - 网关的无头调用绕过 `bin/cyolo` 的版本检查。宿主 Pi 升级后要及时重建容器。
 
 ## 部署步骤
 
-1. 安装二进制并启动服务（当前已完成用户目录安装，系统目录和 unit 需要输入密码执行）：
+1. 安装二进制并启用 systemd 服务（当前已安装；重装时执行）：
 
 ```sh
 # 先停掉冒烟用的后台进程，避免端口被占用
@@ -104,25 +105,18 @@ pkill -f 'gateway/server.py --config' || true
 sudo install -m 0755 /path/to/dagu /usr/local/bin/dagu
 sudo cp plugins/agent-gateway/deploy/dagu.service.example /etc/systemd/system/dagu.service
 sudo cp plugins/agent-gateway/deploy/cyolo-agent-gateway.service.example /etc/systemd/system/cyolo-agent-gateway.service
-# unit 里的 YOUR_USER 和仓库路径要换成实际值；%h 由 systemd 解析为 User 的家目录
+# unit 里的 YOUR_USER、仓库路径和状态目录要换成实际值；%h 由 systemd 解析为 User 的家目录
 sudo systemctl daemon-reload
 sudo systemctl enable --now dagu cyolo-agent-gateway
 ```
 
-2. 把 `plugins/agent-gateway/deploy/dagu.service.example` 和 `plugins/agent-gateway/deploy/cyolo-agent-gateway.service.example` 分别复制为：
+不启用 linger：系统级 systemd 服务以 `User=jones` 运行，不需要用户级服务。`dagu.service` 不加载密钥；密钥由 DAG 模板的 `dotenv` 从宿主环境文件读取。
 
-```text
-/etc/systemd/system/dagu.service
-/etc/systemd/system/cyolo-agent-gateway.service
-```
+2. WSL2 开机自启属于运维前提。Windows 重启后 WSL 发行版不会自动运行，需要 Windows 计划任务在登录时拉起 WSL 和 systemd。
 
-不启用 linger：系统级 systemd 服务以 `User=jones` 运行，不需要用户级服务。
+3. 本地覆盖配置 `pi/docker-compose.override.yml` 只加了 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`，重建容器后生效。网关 token 走环境变量透传，不需要挂载，也不需要为了 token 重建容器。
 
-3. WSL2 开机自启属于运维前提。Windows 重启后 WSL 发行版不会自动运行，需要 Windows 计划任务在登录时拉起 WSL 和 systemd。
-
-4. 本地覆盖配置 `pi/docker-compose.override.yml` 只加了 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`，重建容器后生效。网关 token 走环境变量透传，不需要挂载，也不需要为了 token 重建容器。
-
-5. 安装 Skill（使用 `npx skills`，复制到全局技能目录）：
+4. 安装 Skill（使用 `npx skills`，复制到全局技能目录）：
 
 ```sh
 npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
@@ -140,25 +134,19 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 删除 DAG：`DELETE /api/v1/dags/{fileName}`，成功返回 204，不会自动删除该 DAG 的运行记录。
 - API 的 DAG 名约束为 `^[a-zA-Z0-9_-]+$`。
 
-## 冒烟记录（2026-12-21）
+## 验证记录（2026-12-21）
 
-- 纯标准输入调用：`docker exec -i ... pi -p --no-session < prompt.txt` 输出 `SMOKE_OK`，退出码 0，耗时约 2.6 秒。未使用 `@文件` 兜底。
-- 首次调用曾失败：容器默认代理指向不可达的 `172.17.48.1:7890`。补传宿主代理变量后正常，模板已包含这些变量。
-- 网关创建任务 `agent-once-b8fe3ca073d9`，状态 `running` → `succeeded`。
-- `pi` 在容器内写出 `runtime/agent-gateway/smoke.log`，内容为 `smoke-task-ok`。
-- Dagu 运行日志包含 `SMOKE_TASK_OK`；DAG spec 和运行参数里没有 prompt 内容。
-- 调 `disable` 返回 `disabled`，Dagu `suspended=true`；再次 `disable` 仍成功。运行历史仍可查，最新状态 `succeeded`。
-- 网关没有重新触发接口，尝试 `/v1/tasks/{id}/start` 返回 404。
-- 容器内访问网关：健康检查 200，无 token 创建任务返回 401，带 token 列表返回 200。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 37 项通过。
-- 历史运行接口：临时 Dagu 实例验证，周期任务可用 `limit` 和 `cursor` 分页，`?run_id=` 能读取旧运行日志；一次性任务传其他任务运行 ID 返回 404。
+- 环境文件：静态变量和代理快照已迁到 `~/.config/cyolo/env`（`0600`）；`bash -n ~/.bashrc` 通过；Dagu `dotenv` 和假 Docker 透传验证通过。
+- 服务状态：`dagu.service`、`cyolo-agent-gateway.service` 已启用并 active；Dagu 监听 `127.0.0.1:8080`，网关监听 `172.18.0.1:8765`。
+- 端到端任务：`76681daad45f` 使用固定 `agent-once` 成功，`stdout` 为 `OK`；并发创建的 `5d759b6bff06`、`a72cea6edcb8`、`bca55768b301` 都成功，输出分别为 A、B、C，时间重叠，确认并行执行。
 - 删除接口：临时 Dagu 实例验证，运行中删除返回 409；一次性任务删除后运行 404，共享 `agent-once` 仍在；周期任务删除后运行和 DAG 都 404。
+- 历史运行接口：临时 Dagu 实例验证，周期任务可用 `limit` 和 `cursor` 分页，`?run_id=` 能读取旧运行日志；一次性任务传其他任务运行 ID 返回 404。
+- 网关调用 Dagu 的删除和运行列表接口已核实：删除 DAG 不会自动删除其运行记录；周期任务删除时先分页收集全部运行并删除。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 37 项通过。
 
-## 尚未完成
+## 当前状态与待验证
 
-- 系统级 systemd unit 尚未写入 `/etc/systemd/system/`，需要输入 sudo 密码。
-- 当前 Dagu 和网关以 `nohup` 后台进程运行，重启后需要 systemd 接管。
-- 模板已改为调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh`；需要 `sudo systemctl restart cyolo-agent-gateway` 后复跑一次冒烟。
-- 容器级 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL` 要重建容器后生效；不重建也能用，Skill 自带 `--noproxy '*'` 和默认地址。
-- 未在 systemd 环境下重跑一次冒烟。
-- 未验证：周期任务真实触发一次、重复创建同名 DAG 的返回码、取消真实运行中任务的端到端效果、WSL2 开机自启。
+- 系统级 systemd 已安装并启用；后续修改网关代码后需要执行 `sudo systemctl restart cyolo-agent-gateway.service`。
+- 容器 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL` 需要退出容器内所有 `pi` 后重建容器生效；不重建时 Skill 仍使用 `--noproxy '*'` 和默认地址。
+- 周期任务的真实 cron 到点自动触发尚未等待验证；已用临时 Dagu 验证手动运行、历史分页和指定运行日志查询。
+- WSL2 开机自启需要在 Windows 计划任务中拉起 WSL 和 systemd，尚未验证。
