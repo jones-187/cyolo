@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -147,7 +148,8 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(dag_name, "agent-once")
         spec = self.dagu.dags[dag_name]
         self.assertNotIn(prompt, spec)
-        self.assertNotIn("$(", spec)
+        self.assertNotIn("$(touch /tmp/pwned)", spec)
+        self.assertNotIn("touch /tmp/pwned", spec)
         self.assertNotIn("params.x", spec)
         self.assertIn("bin/cyolo-headless-pi.sh", spec)
         self.assertIn("--workdir", spec)
@@ -162,6 +164,63 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), prompt)
         mode = stat.S_IMODE(prompt_file.stat().st_mode)
         self.assertEqual(mode, 0o600)
+
+    def test_dag_templates_log_prompt_and_feed_same_text(self):
+        prompt_dir = Path(self.config["state_dir"]) / "prompts"
+        once = self.gateway.create_task({"prompt": "one prompt"})
+        once_spec = self.dagu.dags["agent-once"]
+        self.assertIn("===== 提示词 =====", once_spec)
+        self.assertIn("===== 输出 =====", once_spec)
+        self.assertIn(
+            "prompt=$(cat '" + str(prompt_dir) + "'/\"$DAG_RUN_ID\".txt) || exit 1",
+            once_spec,
+        )
+        self.assertIn("printf '%s\\n' \"$prompt\" |", once_spec)
+        periodic = self.gateway.create_task(
+            {"prompt": "cron prompt", "schedule": "0 9 * * *"}
+        )
+        periodic_spec = self.dagu.dags[periodic["dag_name"]]
+        self.assertIn("===== 提示词 =====", periodic_spec)
+        self.assertIn(
+            "prompt=$(cat '" + str(prompt_dir / f"{periodic['id']}.txt") + "') || exit 1",
+            periodic_spec,
+        )
+        self.assertIn("printf '%s\\n' \"$prompt\" |", periodic_spec)
+        self.assertNotIn("one prompt", once_spec)
+        self.assertNotIn("cron prompt", periodic_spec)
+
+    def test_rendered_wake_pi_command_logs_prompt_and_pipes_same_text(self):
+        fake = self.root / "fake-headless.sh"
+        fake.write_text(
+            "#!/bin/sh\nprintf 'ARGV:%s\\n' \"$*\"\nprintf 'STDIN:\\n'\ncat\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        self.config["headless_script"] = str(fake)
+        prompt = "第一行\n第二行 $(echo bad) `x` \"quoted\""
+        view = self.gateway.create_task({"prompt": prompt})
+        spec = self.dagu.dags["agent-once"]
+        lines = spec.splitlines()
+        start = lines.index("    run: |") + 1
+        command = []
+        for line in lines[start:]:
+            if not line.startswith("      "):
+                break
+            command.append(line[6:])
+        env = dict(os.environ, DAG_RUN_ID=view["id"])
+        result = subprocess.run(
+            ["sh", "-c", "\n".join(command)],
+            env=env,
+            text=True,
+            capture_output=True,
+            cwd=self.root,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("===== 提示词 =====", result.stdout)
+        self.assertIn(prompt, result.stdout)
+        self.assertIn("===== 输出 =====", result.stdout)
+        self.assertIn("ARGV:--workdir " + str(self.root), result.stdout)
+        self.assertIn("STDIN:\n" + prompt + "\n", result.stdout)
 
     def test_create_task_rejects_missing_env_file(self):
         Path(self.config["dagu_env_file"]).unlink()

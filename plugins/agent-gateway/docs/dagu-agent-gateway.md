@@ -72,7 +72,7 @@
 - 列表和详情包含 `name`、`slug`、`description`、`kind`（`once` 或 `periodic`）、`schedule`（一次性任务为 `null`）、`run_id` 和最近一次的 `run_status`。
 - 失败状态是 `failed`，不自动重试。
 - `GET /v1/tasks/{id}/runs` 返回 `task_id`、`kind`、`runs` 和 `next_cursor`。每个运行包含 `run_id`、`run_status`、`started_at`、`finished_at`。周期任务按 Dagu 的顺序返回历史运行，最新在前；`limit` 控制每页数量，`next_cursor` 非空时把它作为 `cursor` 查询下一页。一次性任务只有一次运行，接口只返回它自己的那一条，不会带出共享 `agent-once` 的其他运行。
-- `GET /v1/tasks/{id}/log` 通过 Dagu API 读取步骤 `wake_pi` 的日志：`stdout` 和 `stderr` 各自最多最后 200 行、最多 2 万字符；`truncated` 标记是否截断。不传 `run_id` 时读取最近一次运行；传 `?run_id=<run_id>` 时读取指定历史运行。一次性任务只能查自己的运行，传其他任务的运行 ID 返回 404 `run_not_found`；周期任务传不存在的运行 ID 也返回 404 `run_not_found`；还没有任何运行时返回 404 `no_run`。
+- `GET /v1/tasks/{id}/log` 通过 Dagu API 读取步骤 `wake_pi` 的日志：`stdout` 和 `stderr` 各自最多最后 200 行、最多 2 万字符；`truncated` 标记是否截断。`wake_pi` 的 `stdout` 开头会打印本次运行的提示词原文，包在 `===== 提示词 =====` 和 `===== 输出 =====` 两行之间，之后是 pi 输出；内容被截断时提示词可能落在被截掉的部分，完整原文可在 Dagu 界面查看该运行日志。不传 `run_id` 时读取最近一次运行；传 `?run_id=<run_id>` 时读取指定历史运行。一次性任务只能查自己的运行，传其他任务的运行 ID 返回 404 `run_not_found`；周期任务传不存在的运行 ID 也返回 404 `run_not_found`；还没有任何运行时返回 404 `no_run`。
 
 ## 专用工作目录与 AGENTS.md
 
@@ -88,8 +88,8 @@
 - Dagu 执行步骤时会清空宿主环境变量，只传递 DAG 和步骤显式声明的变量。模板用顶层 `dotenv` 指向宿主 `~/.config/cyolo/env`，再由无头脚本复用共享黑名单把非黑名单变量按名字传入容器；环境文件的值不写入 DAG YAML。
 - 网关创建任务前检查 `dagu_env_file` 存在且可读。Dagu 遇到缺失或格式错误的 dotenv 文件会静默跳过，不能靠它报错。
 - Dagu 文档明确说明变量值不做 shell 转义。DAG 模板里不出现 prompt 内容，只出现固定路径、网关生成的 `id` 和任务 `description`；`description` 写模板前做单引号 YAML 转义，且不能包含密钥。
-- 网关把 prompt 写成 `0600` 文件。Dagu 步骤在宿主机用 `< 文件` 重定向，经 `docker exec -i` 的标准输入送入容器。
-- 步骤命令固定调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh --workdir <允许目录>`，标准输入来自 prompt 文件。
+- 网关把 prompt 写成 `0600` 文件。Dagu 步骤在宿主机把文件读入 shell 变量，先把原文打印到 `wake_pi` 步骤 `stdout` 日志，再把同一份文本经 `docker exec -i` 的标准输入送入容器。
+- 步骤命令固定调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh --workdir <允许目录>`，标准输入来自读取到的 prompt 文本。
 - 无头脚本和 `bin/cyolo` 共用 `scripts/cyolo_env.sh`：按环境变量名透传，排除同一份运行时黑名单。`--env` 只带变量名，值不进入主机进程列表。
 - 网关 token 由宿主入口从 `0600` 文件读入 `CYOLO_AGENT_GATEWAY_TOKEN`，和模型 key 一样按环境变量透传进容器，不挂载文件，也不写入容器配置。
 - 网关调用 Dagu 用服务账号 key，只开 `rest_api`。容器只拿到网关 token。
