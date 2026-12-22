@@ -94,4 +94,4 @@ sudo rm /etc/systemd/system/cyolo-agent-gateway.service /etc/systemd/system/dagu
 sudo systemctl daemon-reload
 ```
 
-再按需删除宿主状态目录下的 `cyolo-agent-gateway/`、`dagu/` 和已安装的 Skill，最后删除 `plugins/agent-gateway/`。
+再按需删除宿主状态目录下的 `cyolo-agent-gateway/`、`dagu/`、已安装的 Skill，以及工作区里安装的默认文件和 `.agent-gateway-workspace.json`，最后删除 `plugins/agent-gateway/`。
