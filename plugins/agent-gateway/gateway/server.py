@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """受限调度网关 HTTP 入口。
 
-只提供固定前缀任务的创建、查询、删除、停用和取消。日志不打印请求体和鉴权头。
+只提供固定前缀任务的创建、查询、修改、删除、停用和取消。日志不打印请求体和鉴权头。
 """
 
 from __future__ import annotations
@@ -117,6 +117,10 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "GET":
                     self._send_json(200, self.server.gateway.get_task(task_id))
                     return
+                if method == "PATCH":
+                    body = self._read_json_body()
+                    self._send_json(200, self.server.gateway.update_task(task_id, body))
+                    return
                 if method == "DELETE":
                     self._send_json(200, self.server.gateway.delete_task(task_id))
                     return
@@ -177,6 +181,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._dispatch("POST")
+
+    def do_PATCH(self):
+        self._dispatch("PATCH")
 
     def do_DELETE(self):
         self._dispatch("DELETE")

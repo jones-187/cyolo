@@ -23,6 +23,7 @@ class FakeDagu(DaguClient):
         self.dags = {}
         self.runs = {}
         self.created = []
+        self.updated = []
         self.started = []
         self.suspended = []
         self.stopped = []
@@ -53,6 +54,12 @@ class FakeDagu(DaguClient):
             self.dags[name] = spec
             return "updated"
         return "unchanged"
+
+    def update_dag(self, name, spec):
+        if name not in self.dags:
+            raise DaguError("not found", 404, "not_found")
+        self.dags[name] = spec
+        self.updated.append(name)
 
     def get_spec(self, name):
         return {"spec": self.dags.get(name)}
@@ -336,6 +343,155 @@ class GatewayTest(unittest.TestCase):
         with self.assertRaises(GatewayError) as ctx:
             self.gateway.create_task({"prompt": "x" * 2000})
         self.assertEqual(ctx.exception.status, 413)
+
+    def test_update_periodic_prompt_keeps_identity_history_and_schedule(self):
+        created = self.gateway.create_task(
+            {
+                "prompt": "旧提示词",
+                "name": "巡检",
+                "slug": "update-prompt",
+                "description": "每天检查一次",
+                "schedule": "0 9 * * *",
+            }
+        )
+        dag_name = created["dag_name"]
+        spec_before = self.dagu.dags[dag_name]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"}
+        ]
+        updated = self.gateway.update_task(created["id"], {"prompt": "新提示词"})
+        self.assertEqual(updated["id"], created["id"])
+        self.assertEqual(updated["slug"], "update-prompt")
+        self.assertEqual(updated["name"], "巡检")
+        self.assertEqual(updated["description"], "每天检查一次")
+        self.assertEqual(updated["schedule"], "0 9 * * *")
+        self.assertEqual(updated["state"], "scheduled")
+        self.assertEqual(updated["dag_name"], dag_name)
+        self.assertEqual(self.dagu.dags[dag_name], spec_before)
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{created['id']}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "新提示词")
+        self.assertEqual(stat.S_IMODE(prompt_file.stat().st_mode), 0o600)
+        runs = self.gateway.list_task_runs(created["id"])
+        self.assertEqual([run["run_id"] for run in runs["runs"]], ["run-1"])
+
+    def test_update_periodic_metadata_and_schedule_rewrites_dag_spec(self):
+        created = self.gateway.create_task(
+            {
+                "prompt": "原提示词",
+                "name": "旧名字",
+                "slug": "update-meta",
+                "description": "旧描述",
+                "schedule": "0 9 * * 1-5",
+            }
+        )
+        self.dagu.latest_runs[created["dag_name"]] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"}
+        ]
+        updated = self.gateway.update_task(
+            created["id"],
+            {
+                "name": "新名字",
+                "description": "新描述",
+                "schedule": "30 8 * * 1-5",
+            },
+        )
+        self.assertEqual(updated["name"], "新名字")
+        self.assertEqual(updated["description"], "新描述")
+        self.assertEqual(updated["schedule"], "30 8 * * 1-5")
+        self.assertEqual(updated["dag_name"], "agent-cron-update-meta")
+        self.assertEqual(updated["id"], created["id"])
+        spec = self.dagu.dags[updated["dag_name"]]
+        self.assertIn("description: '新名字：新描述'", spec)
+        self.assertIn('schedule: "30 8 * * 1-5"', spec)
+        self.assertNotIn("旧描述", spec)
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{created['id']}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "原提示词")
+        self.assertEqual(self.dagu.updated, [created["dag_name"]])
+        runs = self.gateway.list_task_runs(created["id"])
+        self.assertEqual([run["run_id"] for run in runs["runs"]], ["run-1"])
+
+    def test_update_disabled_periodic_task_keeps_dagu_suspended(self):
+        created = self.gateway.create_task(
+            {"prompt": "hi", "slug": "update-disabled", "schedule": "0 9 * * *"}
+        )
+        self.gateway.disable_task(created["id"])
+        updated = self.gateway.update_task(created["id"], {"description": "新描述"})
+        self.assertEqual(updated["state"], "disabled")
+        self.assertEqual(updated["description"], "新描述")
+        self.assertEqual(self.dagu.suspended[-1], (created["dag_name"], True))
+
+    def test_update_once_task_is_rejected(self):
+        view = self.gateway.create_task({"prompt": "hi"})
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.update_task(view["id"], {"prompt": "new"})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "not_supported")
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "hi")
+
+    def test_update_task_rejects_bad_fields(self):
+        view = self.gateway.create_task(
+            {"prompt": "hi", "slug": "update-validate", "schedule": "0 9 * * *"}
+        )
+        for payload in ({}, {"foo": 1}, {"profile": "other"}, {"slug": "new-slug"}):
+            with self.subTest(payload=payload):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.update_task(view["id"], payload)
+                self.assertEqual(ctx.exception.status, 400)
+        for extra in (
+            {"name": ""},
+            {"name": "a\nb"},
+            {"name": None},
+            {"description": ""},
+            {"description": "x" * 201},
+            {"schedule": "@daily"},
+            {"schedule": None},
+            {"prompt": ""},
+            {"prompt": 1},
+        ):
+            with self.subTest(extra=extra):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.update_task(view["id"], extra)
+                self.assertEqual(ctx.exception.status, 400)
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.update_task(view["id"], {"prompt": "x" * 2000})
+        self.assertEqual(ctx.exception.status, 413)
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.update_task("no-such-task", {"prompt": "hi"})
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(self.dagu.updated, [])
+
+    def test_update_task_rejects_spec_change_while_running_but_allows_prompt(self):
+        view = self.gateway.create_task(
+            {"prompt": "hi", "slug": "update-running", "schedule": "0 9 * * *"}
+        )
+        self.dagu.latest_runs[view["dag_name"]] = [
+            {"dagRunId": "run-1", "statusLabel": "running"}
+        ]
+        for payload in (
+            {"schedule": "0 10 * * *"},
+            {"name": "新名字"},
+            {"description": "新描述"},
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.update_task(view["id"], payload)
+                self.assertEqual(ctx.exception.status, 409)
+                self.assertEqual(ctx.exception.code, "task_active")
+        updated = self.gateway.update_task(view["id"], {"prompt": "新提示词"})
+        self.assertEqual(updated["schedule"], "0 9 * * *")
+        self.assertEqual(updated["name"], "周期任务")
+        self.assertIsNone(updated["description"])
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "新提示词")
+        self.assertEqual(self.dagu.updated, [])
+
+    def test_update_task_without_stored_name_uses_default_name(self):
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        self.gateway.store.tasks[view["id"]].pop("name")
+        self.gateway.update_task(view["id"], {"description": "新描述"})
+        spec = self.dagu.dags[view["dag_name"]]
+        self.assertIn("description: '周期任务：新描述'", spec)
 
     def test_periodic_task_refreshes_latest_run_status_without_stopping_schedule(self):
         view = self.gateway.create_task({"prompt": "hi", "schedule": "*/5 * * * *"})
@@ -784,6 +940,20 @@ class ProfilesHttpTest(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, json.load(exc)
 
+    def _patch(self, path, token=None, body=None):
+        data = json.dumps(body if body is not None else {}).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        request = urllib.request.Request(
+            self.base + path, data=data, method="PATCH", headers=headers
+        )
+        try:
+            with self.opener.open(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.load(exc)
+
     def test_profiles_requires_auth_and_returns_profile_workdir(self):
         status, _ = self._get("/v1/profiles")
         self.assertEqual(status, 401)
@@ -812,6 +982,20 @@ class ProfilesHttpTest(unittest.TestCase):
         self.assertEqual(payload["run_id"], "manual-run-1")
         status, _ = self._post(f"/v1/tasks/{view['id']}/run", None, {})
         self.assertEqual(status, 401)
+
+    def test_patch_task_updates_periodic_prompt(self):
+        view = self.gateway.create_task(
+            {"prompt": "old", "slug": "patch-check", "schedule": "0 9 * * *"}
+        )
+        status, _ = self._patch(f"/v1/tasks/{view['id']}", None, {"prompt": "new"})
+        self.assertEqual(status, 401)
+        status, payload = self._patch(
+            f"/v1/tasks/{view['id']}", "test-token", {"prompt": "new"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["id"], view["id"])
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "new")
 
     def test_template_rejects_bad_placeholder(self):
         with self.assertRaises(TemplateError):

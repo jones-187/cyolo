@@ -54,6 +54,8 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。周期任务可用 `POST /v1/tasks/{id}/run` 立即触发一次，不改调度状态。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
 
+修改周期任务用 `PATCH /v1/tasks/{id}`，可传 `prompt`、`name`、`description`、`schedule`，保留任务 ID、DAG 名和运行历史；一次性任务不支持修改。任务排队或运行中只能改 `prompt`，改名称、描述或调度返回 409 `task_active`。接口和字段说明见 `docs/dagu-agent-gateway.md`。
+
 删除任务用 `DELETE /v1/tasks/{id}`。运行中的任务需要先取消；一次性任务只删除本次运行，周期任务删除自己的全部运行记录和 DAG，同时清理 prompt 和索引。接口和字段说明见 `docs/dagu-agent-gateway.md`。
 
 本地专用挂载只写 `pi/docker-compose.override.yml`；只读挂载最小目录，不要挂包含密码和 API key 的整个 Dagu 状态目录，也不要挂 `~/.config/cyolo/env`。规则见 `docs/dagu-agent-gateway.md` 的「本地挂载规则」。

@@ -55,6 +55,11 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/run" \
 curl --noproxy '*' -sS "$GW/v1/tasks" -H "Authorization: Bearer $TOKEN"
 curl --noproxy '*' -sS "$GW/v1/tasks/<id>" -H "Authorization: Bearer $TOKEN"
 
+# 修改周期任务：只传要改的字段；任务排队或运行中只能改 prompt
+curl --noproxy '*' -sS -X PATCH "$GW/v1/tasks/<id>" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"prompt":"按当前目录 AGENTS.md 约定，只检查增量变化并通知。"}'
+
 # 查看运行历史：周期任务默认每页 20 条，next_cursor 用于取更早运行
 curl --noproxy '*' -sS "$GW/v1/tasks/<id>/runs?limit=20" -H "Authorization: Bearer $TOKEN"
 
@@ -82,6 +87,7 @@ curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
 - `schedule` 可省略。省略时创建一次性任务，立即触发一次；所有一次性任务复用固定 DAG `agent-once`，每次运行有独立 `run_id`，prompt 按 `DAG_RUN_ID` 读取。传入 `schedule` 时创建周期任务，格式为 5 段 cron：分钟、小时、日期、月份、星期。只支持数字、`*`、列表、范围和步长，星期范围是 0-6（0 是周日），例如 `0 9 * * 1-5`、`*/15 * * * *`；不支持 `@daily` 或英文星期名。
 - 周期任务创建后状态是 `scheduled`，不会立即运行。列表和详情里的 `kind` 是 `once` 或 `periodic`，`schedule` 保存 cron 表达式，`run_id`、`run_status` 表示最近一次运行。
 - `POST /v1/tasks/<id>/run` 仅周期任务支持，立即触发一次运行，不改变调度表达式和任务状态；返回任务视图中的新 `run_id` 和 `run_status`。一次性任务返回 409 `not_supported`。触发的新运行同样可用 `/runs` 和 `/log?run_id=` 查看。
+- 修改周期任务用 `PATCH /v1/tasks/<id>`，请求体只允许 `prompt`、`name`、`description`、`schedule`，至少提供一个字段；一次性任务返回 409 `not_supported`，未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 只重写任务 prompt 文件，下次运行生效，运行中也可改；改 `name`、`description` 或 `schedule` 会更新 DAG 定义，任务排队或运行中返回 409 `task_active`。返回更新后的任务视图，任务 id、DAG 名和运行历史不变。
 - 周期任务某次运行失败只体现在 `run_status`，不会停掉调度，也不会自动重试。
 - `GET /v1/tasks/<id>/runs` 返回运行历史，字段有 `run_id`、`run_status`、`started_at`、`finished_at`，以及 `next_cursor`。默认返回 20 条，`limit` 范围 1 到 100；把 `next_cursor` 作为 `cursor` 查询更早的页面。一次性任务只返回它自己的那一次运行；周期任务列出该任务的全部历史运行，最新在前。
 - `GET /v1/tasks/<id>/log` 默认返回最近一次运行的 `stdout` 和 `stderr`，也可以用 `?run_id=<run_id>` 查看历史某一次运行。每路最多最后 200 行、最多 2 万字符，可能被截断时看 `truncated` 字段。一次性任务只能查自己的运行；未知的运行 ID 返回 404 `run_not_found`，还没有运行过返回 404 `no_run`。失败原因先看这里，不需要直接读宿主机 Dagu 目录。

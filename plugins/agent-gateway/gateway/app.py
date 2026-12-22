@@ -36,6 +36,7 @@ FAILED_RUN_STATUSES = (
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
 NAME_MAX_LEN = 60
 DESCRIPTION_MAX_LEN = 200
+UPDATE_FIELDS = {"prompt", "name", "description", "schedule"}
 
 
 class GatewayError(RuntimeError):
@@ -74,6 +75,24 @@ def _validate_slug(value):
             "slug 只能包含小写字母、数字和连字符，不能以连字符开头或结尾，最长 20 个字符",
         )
     return slug
+
+
+def _parse_task_metadata(payload):
+    name = None
+    if "name" in payload:
+        name = _validate_task_text(payload["name"], "name", NAME_MAX_LEN)
+    description = None
+    if "description" in payload:
+        description = _validate_task_text(
+            payload["description"], "description", DESCRIPTION_MAX_LEN
+        )
+    schedule = None
+    if "schedule" in payload:
+        try:
+            schedule = validate_cron(payload["schedule"])
+        except ValueError as exc:
+            raise GatewayError(400, "bad_request", str(exc)) from None
+    return name, description, schedule
 
 
 def _under_root(path, roots):
@@ -148,6 +167,33 @@ class Gateway:
         with os.fdopen(fd, "wb") as handle:
             handle.write(prompt_bytes)
         return path
+
+    def _overwrite_prompt(self, task_id, prompt_bytes):
+        path = self.prompts_dir / f"{task_id}.txt"
+        tmp_path = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(prompt_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                tmp_path.unlink()
+            except FileNotFoundError:
+                pass
+            raise
+        return path
+
+    def _validate_prompt(self, payload):
+        prompt = payload.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise GatewayError(400, "bad_request", "prompt 必须是非空字符串")
+        prompt_bytes = prompt.encode("utf-8")
+        if len(prompt_bytes) > int(self.config["prompt_max_bytes"]):
+            raise GatewayError(413, "prompt_too_large", "prompt 超过长度上限")
+        return prompt_bytes
 
     @staticmethod
     def _run_status_label(run):
@@ -253,26 +299,8 @@ class Gateway:
                 "bad_request",
                 "未知字段：" + ", ".join(unknown),
             )
-        prompt = payload.get("prompt")
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise GatewayError(400, "bad_request", "prompt 必须是非空字符串")
-        prompt_bytes = prompt.encode("utf-8")
-        if len(prompt_bytes) > int(self.config["prompt_max_bytes"]):
-            raise GatewayError(413, "prompt_too_large", "prompt 超过长度上限")
-        schedule = None
-        if "schedule" in payload:
-            try:
-                schedule = validate_cron(payload["schedule"])
-            except ValueError as exc:
-                raise GatewayError(400, "bad_request", str(exc)) from None
-        name = None
-        if "name" in payload:
-            name = _validate_task_text(payload["name"], "name", NAME_MAX_LEN)
-        description = None
-        if "description" in payload:
-            description = _validate_task_text(
-                payload["description"], "description", DESCRIPTION_MAX_LEN
-            )
+        prompt_bytes = self._validate_prompt(payload)
+        name, description, schedule = _parse_task_metadata(payload)
         slug = None
         if "slug" in payload:
             slug = _validate_slug(payload["slug"])
@@ -362,6 +390,84 @@ class Gateway:
             raise GatewayError(status, "dagu_error", "创建或触发 Dagu 任务失败") from None
         task["run_id"] = returned or run_id
         task["state"] = "triggered" if kind == "once" else "scheduled"
+        task["updated_at"] = _now()
+        self.store.save()
+        run_status, dagu_error = self._refresh(task)
+        return self._view(task, run_status, dagu_error)
+
+    def update_task(self, task_id, payload):
+        if not isinstance(payload, dict):
+            raise GatewayError(400, "bad_request", "请求体必须是 JSON 对象")
+        task = self._get_task(task_id)
+        unknown = sorted(set(payload) - UPDATE_FIELDS)
+        if unknown:
+            raise GatewayError(400, "bad_request", "未知字段：" + ", ".join(unknown))
+        if not payload:
+            raise GatewayError(400, "bad_request", "至少提供一个要修改的字段")
+        if self._kind(task) != "periodic":
+            raise GatewayError(409, "not_supported", "只有周期任务支持修改")
+        prompt_bytes = None
+        if "prompt" in payload:
+            prompt_bytes = self._validate_prompt(payload)
+        name, description, schedule = _parse_task_metadata(payload)
+
+        if {"name", "description", "schedule"} & set(payload):
+            try:
+                _, run_status = self._latest_periodic_run(task["dag_name"])
+            except DaguError as exc:
+                raise GatewayError(502, "dagu_error", "读取 Dagu 运行状态失败") from exc
+            if run_status in ACTIVE_RUN_STATUSES:
+                raise GatewayError(
+                    409,
+                    "task_active",
+                    "任务正在运行，请等待结束后再修改名称、描述或调度",
+                )
+            new_name = (
+                name
+                if "name" in payload
+                else (task.get("name") or "周期任务")
+            )
+            new_description = (
+                description if "description" in payload else task.get("description")
+            )
+            new_schedule = schedule if "schedule" in payload else task.get("schedule")
+            dag_description = (
+                f"{new_name}：{new_description}" if new_description else new_name
+            )
+            profile = (self.config.get("profiles") or {}).get(task["profile"])
+            if profile is None:
+                raise GatewayError(500, "profile_missing", "任务 profile 不存在")
+            try:
+                spec = render_pi_task(
+                    profile["template"],
+                    task_id=task["id"],
+                    dag_name=task["dag_name"],
+                    state_dir=self.state_dir,
+                    profile_cfg=profile,
+                    settings=self.config,
+                    schedule=new_schedule,
+                    description=dag_description,
+                )
+            except TemplateError as exc:
+                raise GatewayError(500, "template_error", str(exc)) from None
+            try:
+                self.dagu.update_dag(task["dag_name"], spec)
+            except DaguError as exc:
+                raise GatewayError(502, "dagu_error", "更新 Dagu 任务失败") from None
+            if task["state"] in TERMINAL_STOPPED_STATES:
+                try:
+                    self.dagu.set_suspend(task["dag_name"], True)
+                except DaguError as exc:
+                    raise GatewayError(502, "dagu_error", "停用 Dagu 调度失败") from exc
+
+        if prompt_bytes is not None:
+            self._overwrite_prompt(task["id"], prompt_bytes)
+        if "name" in payload:
+            task["name"] = name
+        if "description" in payload:
+            task["description"] = description
+        if "schedule" in payload:
+            task["schedule"] = schedule
         task["updated_at"] = _now()
         self.store.save()
         run_status, dagu_error = self._refresh(task)

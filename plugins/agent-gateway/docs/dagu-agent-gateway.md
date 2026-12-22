@@ -46,6 +46,7 @@
 | `POST` | `/v1/tasks` | 创建任务，请求体只允许 `prompt`、`profile`、`schedule`、`name`、`slug`、`description` |
 | `GET` | `/v1/tasks` | 列表，合并网关索引和 Dagu 运行状态 |
 | `GET` | `/v1/tasks/{id}` | 详情 |
+| `PATCH` | `/v1/tasks/{id}` | 修改周期任务的 `prompt`、`name`、`description`、`schedule` |
 | `GET` | `/v1/tasks/{id}/runs` | 查询运行历史，支持 `limit`（1-100，默认 20）和 `cursor`；一次性任务只返回自己的运行 |
 | `GET` | `/v1/tasks/{id}/log` | 查询指定运行或最近一次运行的 `stdout` / `stderr`，可用 `?run_id=` 指定历史运行 |
 | `POST` | `/v1/tasks/{id}/run` | 仅周期任务：立即触发一次运行；一次性任务返回 409 `not_supported` |
@@ -63,6 +64,7 @@
 - `schedule` 只接受 5 段数字 cron：分钟、小时、日期、月份、星期。支持 `*`、列表、范围和步长；星期范围是 0-6（0 是周日）；不支持 `@daily`、英文月份或星期名。校验失败返回 400。时区使用宿主系统时区。
 - 周期任务的 `state` 在 `scheduled`、`disabled`、`cancelled` 之间变化；某次运行失败只反映在 `run_status`，不会停掉调度。
 - `POST /v1/tasks/{id}/run` 立即触发一次周期任务运行，不改变 `schedule`、`state` 或调度开关；调用 Dagu `/start`（`singleton: false`），返回包含新 `run_id` 和 `run_status` 的任务视图。一次性任务不支持，返回 409 `not_supported`。手动触发的运行和定时运行一样记录在 `/runs` 和 `/log?run_id=` 里。
+- 修改任务：`PATCH /v1/tasks/{id}`，仅周期任务支持，一次性任务返回 409 `not_supported`。请求体只允许 `prompt`、`name`、`description`、`schedule`，至少提供一个字段；未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 校验规则同创建，先写临时文件再原子替换 `prompts/<id>.txt`，文件权限保持 `0600`，下次运行生效，任务运行中也可以修改。修改 `name`、`description` 或 `schedule` 时重新渲染 DAG 定义并调用 Dagu 更新接口；如果任务最近一次运行处于排队或运行中，返回 409 `task_active`。任务处于 `disabled` 或 `cancelled` 时，更新 DAG 后重新设置 `suspend`，保持停用。返回更新后的任务视图，任务 id、`slug`、DAG 名和运行历史不变。
 - 一次性任务的 DAG 定义只有 `agent-once` 一个；旧版本创建的 `agent-once-<id>` 任务仍可查询、取消和看日志，但不影响新任务。
 - 一次性任务取消只停止或移除本次运行，不会对共享 `agent-once` 执行 `suspend`。
 - 删除任务：`DELETE /v1/tasks/{id}`。运行中返回 409 `task_active`，需要先取消并等待运行停止。一次性任务只删除自己的运行记录，共享的 `agent-once` 和其他一次性任务不受影响；旧的 `agent-once-<id>` 会删除自己的运行记录和旧 DAG。周期任务停用调度，删除全部运行记录和它自己的周期 DAG。删除同时清理 prompt 文件和任务索引，不可恢复。
