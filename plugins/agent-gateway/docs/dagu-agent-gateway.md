@@ -80,6 +80,9 @@
 - 创建任务前，agent 先调用 `GET /v1/profiles` 取 profile 的 `cwd`，再读取 `<cwd>/AGENTS.md`；任务运行时 Pi 的当前目录就是这个 `cwd`，也会自动读取该目录的 `AGENTS.md`。
 - 推荐单独创建一个专用的 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接使用业务代码仓库作为预约任务的工作目录。容器挂载了 `$HOME/projects`，宿主和容器看到同一路径。
 - 把网关配置里的 `host_workdir`、`profiles.pi-default.cwd` 和 `runtime_dir` 指向这个专用目录；示例见 `gateway/config.example.json`。
+- 插件自带的通用默认文件在 `plugins/agent-gateway/workspace/`：`AGENTS.md`、`README.md`、`bin/notify-webhook.sh`、`templates/report.html`。用 `plugins/agent-gateway/bin/cyolo-agent-gateway-install-workspace [目标目录]` 安装到专用工作目录，默认目标是 `$HOME/projects/agent-tasks`。
+- 安装脚本把受管文件的 sha256 写进工作区 `.agent-gateway-workspace.json`：本地未改的受管文件自动更新；本地改过的文件跳过并提示；`--force` 覆盖前先备份旧文件；`--dry-run` 只显示计划。工作区已有但内容与默认不同的文件，首次安装不会覆盖。
+- 任务 prompt、网关索引和 `runs/`、`out/` 不属于工作区默认文件，不通过安装脚本维护；prompt 继续通过网关接口修改，运行原文记录在 `wake_pi` 日志中。
 - `AGENTS.md` 放通用输出位置、只读边界、通知方式等约定；单次 prompt 只写当次目标、目标仓库路径和特殊限制。任务要读其他仓库时，在 prompt 里写清楚路径，不要假设当前目录就是代码仓库。
 - `AGENTS.md`、prompt 和任务 description 都不要包含密钥、token、密码或生产查询结果。
 

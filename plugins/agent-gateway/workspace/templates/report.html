@@ -1,0 +1,465 @@
+<!doctype html>
+<!--
+  报告模板示例（以 2026-12-22 laser-pilot 仓库检查为例）。
+  用法：复制结构到 runs/<时间>-<主题>/out/report.html，替换真实内容。
+  单文件、CSS 内联、不依赖外部资源；版式可按 frontend-design 技能随内容调整。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>laser-pilot 仓库不干净检查 · 2026-12-22</title>
+<style>
+:root {
+  --backdrop: #e8eee9;
+  --sheet: #fcfdf9;
+  --ink: #14211b;
+  --muted: #5b6b62;
+  --rule: #c9d5cd;
+  --rule-strong: #9fb1a5;
+  --alert: #b83a24;
+  --alert-soft: #f8e4dd;
+  --ok: #1d6a4c;
+  --ok-soft: #dfefe6;
+  --code-bg: #f1f5f2;
+  --font-body: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-display: "Songti SC", "Noto Serif SC", "Source Han Serif SC", SimSun, serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  padding: 32px 20px 56px;
+  background: var(--backdrop);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.sheet {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 40px 44px 32px;
+  background: var(--sheet);
+  border: 1px solid var(--rule-strong);
+  border-top: 6px solid var(--ink);
+}
+
+.masthead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 28px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--rule);
+}
+
+h1, h2, h3 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  margin: 0;
+}
+
+h1 {
+  font-size: clamp(1.7rem, 4vw, 2.35rem);
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+}
+
+.meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 24px;
+  margin: 20px 0 0;
+}
+
+.meta div { min-width: 0; }
+
+.meta dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+}
+
+.meta dd {
+  margin: 2px 0 0;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--code-bg);
+  padding: 0.1em 0.32em;
+  border-radius: 2px;
+}
+
+.stamp {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 118px;
+  padding: 10px 14px 8px;
+  color: var(--alert);
+  border: 2px solid var(--alert);
+  outline: 1px solid var(--alert);
+  outline-offset: 3px;
+  background: var(--alert-soft);
+  transform: rotate(-2deg);
+}
+
+.stamp-num {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.stamp-label {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  letter-spacing: 0.04em;
+}
+
+.ratio { padding: 26px 0 24px; border-bottom: 1px solid var(--rule); }
+
+.ratio-bar {
+  display: flex;
+  height: 14px;
+  overflow: hidden;
+  border: 1px solid var(--ink);
+}
+
+.ratio-dirty { background: var(--alert); }
+.ratio-clean { background: var(--ok-soft); border-left: 1px solid var(--ink); }
+
+.ratio-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.ratio-legend strong {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.98rem;
+}
+
+section, aside { padding: 28px 0 4px; }
+
+h2 {
+  font-size: 1.3rem;
+  line-height: 1.4;
+  margin-bottom: 14px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--rule);
+}
+
+h2 .count {
+  margin-left: 8px;
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  font-weight: 400;
+}
+
+.new {
+  border-left: 4px solid var(--alert);
+  padding-left: 18px;
+  margin-top: 10px;
+}
+
+.new h2 { border-bottom-color: var(--alert); }
+
+.new-item { margin-top: 12px; }
+
+.new-item:first-of-type { margin-top: 4px; }
+
+.repo-name {
+  margin: 0 0 4px;
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+.lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.lines li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.86rem;
+}
+
+.lines li:last-child { border-bottom: 0; }
+
+.lines code {
+  background: transparent;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  flex: 0 0 auto;
+  display: inline-block;
+  min-width: 2.1em;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.55;
+  text-align: center;
+  border: 1px solid currentColor;
+  white-space: pre;
+}
+
+.status-mod { color: #8a5a12; background: #fbf0d8; }
+.status-del { color: var(--alert); background: var(--alert-soft); }
+.status-new { color: var(--ok); background: var(--ok-soft); }
+
+.repo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.repo {
+  padding: 14px 0 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.repo:last-child { border-bottom: 0; }
+
+.repo-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 6px;
+}
+
+.repo-head h3 {
+  font-family: var(--font-mono);
+  font-size: 0.98rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repo-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.clean-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.clean-list code {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.note {
+  margin-top: 18px;
+  padding: 16px 18px;
+  background: var(--code-bg);
+  border-left: 3px solid var(--rule-strong);
+}
+
+.note h2 {
+  border: 0;
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 1rem;
+}
+
+.note p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+
+footer {
+  margin-top: 28px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+footer p { margin: 0; }
+
+@media (max-width: 680px) {
+  body { padding: 0 0 32px; }
+  .sheet { padding: 24px 18px 22px; border-left: 0; border-right: 0; }
+  .masthead { flex-direction: column-reverse; gap: 18px; }
+  .stamp { flex-direction: row; align-items: baseline; gap: 8px; transform: rotate(0); min-width: 0; }
+  .stamp-num { font-size: 1.5rem; }
+  .meta { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  .new { padding-left: 12px; }
+  .lines li { flex-wrap: wrap; gap: 4px 8px; }
+}
+
+@media print {
+  body { padding: 0; background: #fff; }
+  .sheet { max-width: none; border: 0; padding: 0; }
+  .stamp { transform: none; }
+}
+</style>
+</head>
+<body>
+<main class="sheet">
+  <header class="masthead">
+    <div>
+      <h1>laser-pilot 仓库不干净检查</h1>
+      <dl class="meta">
+        <div><dt>检查时间</dt><dd>2026-12-22 15:28（UTC+8）</dd></div>
+        <div><dt>范围</dt><dd><code>~/projects/laser-pilot</code></dd></div>
+        <div><dt>检查方式</dt><dd>只读 <code>git status --short</code></dd></div>
+      </dl>
+    </div>
+    <div class="stamp" aria-label="本次新增 1 条状态行">
+      <span class="stamp-num">+1</span>
+      <span class="stamp-label">本次新增状态行</span>
+    </div>
+  </header>
+
+  <section class="ratio" aria-label="仓库概况">
+    <div class="ratio-bar" role="img" aria-label="12 个仓库中 9 个不干净，3 个干净">
+      <span class="ratio-dirty" style="width: 75%"></span>
+      <span class="ratio-clean" style="width: 25%"></span>
+    </div>
+    <p class="ratio-legend">
+      <span><strong>9</strong> 个不干净</span>
+      <span><strong>3</strong> 个干净</span>
+      <span>共 <strong>12</strong> 个有效仓库</span>
+    </p>
+  </section>
+
+  <section class="new">
+    <h2>本次新增</h2>
+    <div class="new-item">
+      <p class="repo-name">wliotweb</p>
+      <ul class="lines">
+        <li><span class="status status-mod"> M</span><code>version.js</code></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="dirty">
+    <h2>全部不干净仓库<span class="count">9 个 / 34 行</span></h2>
+    <ol class="repo-list">
+      <li class="repo">
+        <div class="repo-head"><h3>itlong-cloud-iot-http</h3><span class="repo-count">1 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-mod"> M</span><code>api/src/test/java/com/itlong/cloud/test/ApiControllerRequestTest.java</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>itlong-cloud-parent</h3><span class="repo-count">3 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-mod"> M</span><code>docs/README.md</code></li>
+          <li><span class="status status-new">??</span><code>docs/reference/cloud-service-cost-expiry.md</code></li>
+          <li><span class="status status-new">??</span><code>service/service-equip/src/test/java/com/itlong/cloud/commons/service/impl/PushCloudElevatorChangeLogServiceImplIdCardTest.java</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>open-platform</h3><span class="repo-count">10 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-del"> D</span><code>build/build.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/check-versions.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/dev-client.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/dev-server.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/diy-plugin.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/utils.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/vue-loader.conf.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/webpack.base.conf.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/webpack.dev.conf.js</code></li>
+          <li><span class="status status-del"> D</span><code>build/webpack.prod.conf.js</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>open-platform-parent</h3><span class="repo-count">1 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-new">??</span><code>docs/开放平台应用改为长期可用-改库手册.md</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>operate</h3><span class="repo-count">7 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-del"> D</span><code>.idea/inspectionProfiles/Project_Default.xml</code></li>
+          <li><span class="status status-del"> D</span><code>.idea/jsLibraryMappings.xml</code></li>
+          <li><span class="status status-del"> D</span><code>.idea/misc.xml</code></li>
+          <li><span class="status status-del"> D</span><code>.idea/modules.xml</code></li>
+          <li><span class="status status-del"> D</span><code>.idea/operate.iml</code></li>
+          <li><span class="status status-del"> D</span><code>.idea/vcs.xml</code></li>
+          <li><span class="status status-del"> D</span><code>.idea/workspace.xml</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>property</h3><span class="repo-count">1 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-del"> D</span><code>src/views/build/BuildList.vue</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>sdk-v1-v2-20230912</h3><span class="repo-count">1 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-new">??</span><code>config/open-platform-autotest-prod.properties</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>wliotserver-install-script</h3><span class="repo-count">1 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-del"> D</span><code>Thumbs.db</code></li>
+        </ul>
+      </li>
+      <li class="repo">
+        <div class="repo-head"><h3>wliotweb</h3><span class="repo-count">9 行</span></div>
+        <ul class="lines">
+          <li><span class="status status-del"> D</span><code>build/index.js</code></li>
+          <li><span class="status status-del"> D</span><code>public/static/pdf/build/pdf.js</code></li>
+          <li><span class="status status-del"> D</span><code>public/static/pdf/build/pdf.js.map</code></li>
+          <li><span class="status status-del"> D</span><code>public/static/pdf/build/pdf.sandbox.js</code></li>
+          <li><span class="status status-del"> D</span><code>public/static/pdf/build/pdf.sandbox.js.map</code></li>
+          <li><span class="status status-del"> D</span><code>public/static/pdf/build/pdf.worker.js</code></li>
+          <li><span class="status status-del"> D</span><code>public/static/pdf/build/pdf.worker.js.map</code></li>
+          <li><span class="status status-mod"> M</span><code>public/static/pdf/web/旺龙人机智慧通行云平台使用说明书.pdf</code></li>
+          <li><span class="status status-mod"> M</span><code>version.js</code></li>
+        </ul>
+      </li>
+    </ol>
+  </section>
+
+  <section class="clean">
+    <h2>干净仓库</h2>
+    <p class="clean-list">
+      <code>guard</code><code>sdkDocument</code><code>wliotserver</code>
+    </p>
+  </section>
+
+  <aside class="note">
+    <h2>说明</h2>
+    <p><code>~/projects/laser-pilot/.git</code> 是空目录，不是有效仓库，未计入。全程只读，未修改、提交或清理任何仓库。状态字母含义：M 已修改，D 已删除，?? 未跟踪。</p>
+  </aside>
+
+  <footer>
+    <p>由 agent-tasks 生成 · 只读检查</p>
+  </footer>
+</main>
+</body>
+</html>

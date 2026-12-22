@@ -8,11 +8,13 @@
 
 - `bin/cyolo-agent-gateway`：网关启动入口
 - `bin/cyolo-headless-pi.sh`：无头调用入口，复用 core 的环境变量黑名单和网关 token 透传
+- `bin/cyolo-agent-gateway-install-workspace`：安装或更新专用工作目录的默认文件
 - `gateway/`：网关源码、固定模板、配置样例
 - `deploy/`：systemd unit 样例、Dagu 配置样例、环境变量样例
+- `workspace/`：专用工作目录默认文件（`AGENTS.md`、`README.md`、通知脚本和报告模板）
 - `skills/agent-schedule/`：容器内预约任务的 Skill
 - `docs/dagu-agent-gateway.md`：接口、安全防线、部署步骤和冒烟记录
-- `tests/test_agent_gateway.py`：单元测试
+- `tests/`：单元测试
 
 ## 安装（可选）
 
@@ -29,7 +31,13 @@
    npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
    ```
 
-3. （可选）创建专用 Pi 工作目录，并在其中写 `AGENTS.md`，见下一节。
+3. （可选）创建专用 Pi 工作目录并安装默认文件：
+
+   ```bash
+   plugins/agent-gateway/bin/cyolo-agent-gateway-install-workspace ~/projects/agent-tasks
+   ```
+
+   默认目标就是 `~/projects/agent-tasks`。脚本不会覆盖已经存在的文件；安装和更新规则见下一节。
 
 4. 本地 `pi/docker-compose.override.yml` 只需要 `NO_PROXY` 和 `CYOLO_AGENT_GATEWAY_URL`。网关 token 由宿主入口读入环境变量，再复用核心透传逻辑带进容器，不挂载文件。
 
@@ -43,6 +51,17 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 - 任务 prompt 只写当次目标、目标仓库路径和特殊限制。当前目录不是业务仓库时，不能在 prompt 里假设当前目录就是目标仓库。
 - `AGENTS.md`、任务描述和 prompt 都不要写密钥、token、密码或生产查询结果。
 - 创建任务前，Skill 会调用 `GET /v1/profiles` 取 profile 的 `cwd`，再读取该目录的 `AGENTS.md`；任务运行时 Pi 也会自动读取当前目录的 `AGENTS.md`。
+
+### 默认文件维护
+
+`workspace/` 保存通用默认文件：`AGENTS.md`、`README.md`、`bin/notify-webhook.sh`、`templates/report.html`。
+在 `cyolo` 仓库运行 `plugins/agent-gateway/bin/cyolo-agent-gateway-install-workspace [目标目录]` 可以把它们安装到指定工作目录，默认目标是 `~/projects/agent-tasks`。
+
+- 首次安装创建缺失文件，并把文件 sha256 写进目标目录的 `.agent-gateway-workspace.json`。
+- 目标目录已有且与默认不同的文件不会被覆盖；与默认相同的文件会登记为受管文件。
+- 再次安装时，清单记录且本地没改过的文件自动更新；本地改过的文件跳过并提示冲突。
+- `--force` 覆盖前先备份旧文件，`--dry-run` 只显示计划，不修改文件。
+- 任务 prompt、网关索引和 `runs/`、`out/` 不属于默认文件，不由安装脚本维护。
 
 示例工作目录约定和完整说明见 `docs/dagu-agent-gateway.md` 的「专用工作目录与 AGENTS.md」。
 
