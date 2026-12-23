@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .cron import validate_cron
 from .dagu_client import DaguError
+from .run_at import validate_run_at
 from .store import TaskStore
 from .templates import (
     DAG_NAME_RE,
@@ -91,7 +92,15 @@ def _parse_task_metadata(payload):
             schedule = validate_cron(payload["schedule"])
         except ValueError as exc:
             raise GatewayError(400, "bad_request", str(exc)) from None
-    return name, description, schedule
+    run_at = None
+    if "run_at" in payload:
+        try:
+            run_at = validate_run_at(payload["run_at"])
+        except ValueError as exc:
+            raise GatewayError(400, "bad_request", str(exc)) from None
+    if schedule is not None and run_at is not None:
+        raise GatewayError(400, "bad_request", "schedule 和 run_at 不能同时指定")
+    return name, description, schedule, run_at
 
 
 def _under_root(path, roots):
@@ -142,6 +151,10 @@ class Gateway:
     @staticmethod
     def _kind(task):
         return task.get("kind") or "once"
+
+    @staticmethod
+    def _is_delayed(task):
+        return bool(task.get("run_at"))
 
     def _assert_agent_dag(self, dag_name):
         if not isinstance(dag_name, str) or not DAG_NAME_RE.match(dag_name):
@@ -223,6 +236,30 @@ class Gateway:
             run_status = self._run_status_label(run)
         return run_id, run_status
 
+    def _latest_run_optional(self, dag_name):
+        try:
+            return self._latest_periodic_run(dag_name)
+        except DaguError as exc:
+            if exc.status == 404:
+                return None, None
+            raise
+
+    def _apply_run_state(self, task, run_status):
+        if not run_status or task["state"] in TERMINAL_STOPPED_STATES:
+            return
+        if run_status in ACTIVE_RUN_STATUSES:
+            new_state = "running"
+        elif run_status == "succeeded":
+            new_state = "succeeded"
+        elif run_status in FAILED_RUN_STATUSES:
+            new_state = "failed"
+        else:
+            new_state = task["state"]
+        if new_state != task["state"]:
+            task["state"] = new_state
+            task["updated_at"] = _now()
+            self.store.save()
+
     def _refresh(self, task):
         """从 Dagu 读取最新运行状态；一次性任务更新任务状态，周期任务只刷新最近运行。"""
         dagu_error = None
@@ -238,27 +275,29 @@ class Gateway:
                     task["updated_at"] = _now()
                     self.store.save()
             return run_status, dagu_error
+        if self._is_delayed(task):
+            try:
+                if task.get("run_id"):
+                    run = self.dagu.get_run(task["dag_name"], task["run_id"])
+                    run_status = self._run_status_label(run)
+                else:
+                    run_id, run_status = self._latest_run_optional(task["dag_name"])
+                    if run_id:
+                        task["run_id"] = run_id
+                        task["updated_at"] = _now()
+                        self.store.save()
+            except DaguError as exc:
+                dagu_error = str(exc)
+            else:
+                self._apply_run_state(task, run_status)
+            return run_status, dagu_error
         if task.get("run_id"):
             try:
                 run = self.dagu.get_run(task["dag_name"], task["run_id"])
                 run_status = self._run_status_label(run)
             except DaguError as exc:
                 dagu_error = str(exc)
-        if run_status and task["state"] not in TERMINAL_STOPPED_STATES:
-            if run_status in ACTIVE_RUN_STATUSES:
-                new_state = "running"
-            elif run_status == "succeeded":
-                new_state = "succeeded"
-            elif run_status in FAILED_RUN_STATUSES:
-                new_state = "failed"
-            elif run_status == "not_started":
-                new_state = task["state"]
-            else:
-                new_state = task["state"]
-            if new_state != task["state"]:
-                task["state"] = new_state
-                task["updated_at"] = _now()
-                self.store.save()
+        self._apply_run_state(task, run_status)
         return run_status, dagu_error
 
     def _view(self, task, run_status=None, dagu_error=None):
@@ -272,6 +311,7 @@ class Gateway:
             "profile": task["profile"],
             "kind": kind,
             "schedule": task.get("schedule"),
+            "run_at": task.get("run_at"),
             "state": task["state"],
             "run_id": task.get("run_id"),
             "created_at": task["created_at"],
@@ -290,7 +330,8 @@ class Gateway:
         if not isinstance(payload, dict):
             raise GatewayError(400, "bad_request", "请求体必须是 JSON 对象")
         unknown = sorted(
-            set(payload) - {"prompt", "profile", "schedule", "name", "slug", "description"}
+            set(payload)
+            - {"prompt", "profile", "schedule", "run_at", "name", "slug", "description"}
         )
         if unknown:
             raise GatewayError(
@@ -299,7 +340,7 @@ class Gateway:
                 "未知字段：" + ", ".join(unknown),
             )
         prompt_bytes = self._validate_prompt(payload)
-        name, description, schedule = _parse_task_metadata(payload)
+        name, description, schedule, run_at = _parse_task_metadata(payload)
         slug = None
         if "slug" in payload:
             slug = _validate_slug(payload["slug"])
@@ -313,6 +354,7 @@ class Gateway:
 
         task_id = secrets.token_hex(6)
         kind = "periodic" if schedule is not None else "once"
+        delayed = run_at is not None
         if kind == "periodic":
             if slug:
                 for existing in self.store.tasks.values():
@@ -321,17 +363,19 @@ class Gateway:
                 dag_name = f"agent-cron-{slug}"
             else:
                 dag_name = f"agent-cron-{task_id}"
+        elif delayed:
+            dag_name = f"agent-once-{task_id}"
         else:
             dag_name = ONCE_DAG_NAME
         display_name = name or ("一次性任务" if kind == "once" else "周期任务")
-        if kind == "periodic":
+        if kind == "periodic" or delayed:
             dag_description = (
                 f"{display_name}：{description}" if description else display_name
             )
         else:
             # 固定共享 DAG 的 description 不随单个任务变化。
             dag_description = "cyolo 网关一次性任务"
-        run_id = task_id if schedule is None else None
+        run_id = task_id if (schedule is None and not delayed) else None
         self._assert_agent_dag(dag_name)
         prompt_path = self._write_prompt(task_id, prompt_bytes)
         created = _now()
@@ -344,6 +388,7 @@ class Gateway:
             "profile": profile_name,
             "kind": kind,
             "schedule": schedule,
+            "run_at": run_at,
             "state": "created",
             "run_id": None,
             "created_at": created,
@@ -358,6 +403,7 @@ class Gateway:
                 profile_cfg=profile,
                 settings=self.config,
                 schedule=schedule,
+                run_at=run_at,
                 description=dag_description,
                 slug=slug,
             )
@@ -368,7 +414,7 @@ class Gateway:
         self.store.save()
         os.makedirs(self.runtime_dir, mode=0o700, exist_ok=True)
         try:
-            if kind == "once":
+            if kind == "once" and not delayed:
                 self.dagu.ensure_dag(dag_name, spec)
                 returned = self.dagu.start_dag(
                     dag_name,
@@ -389,7 +435,7 @@ class Gateway:
             status = 409 if exc.status == 409 else 502
             raise GatewayError(status, "dagu_error", "创建或触发 Dagu 任务失败") from None
         task["run_id"] = returned or run_id
-        task["state"] = "triggered" if kind == "once" else "scheduled"
+        task["state"] = "triggered" if (kind == "once" and not delayed) else "scheduled"
         task["updated_at"] = _now()
         self.store.save()
         run_status, dagu_error = self._refresh(task)
@@ -409,7 +455,7 @@ class Gateway:
         prompt_bytes = None
         if "prompt" in payload:
             prompt_bytes = self._validate_prompt(payload)
-        name, description, schedule = _parse_task_metadata(payload)
+        name, description, schedule, _ = _parse_task_metadata(payload)
 
         if {"name", "description", "schedule"} & set(payload):
             try:
@@ -529,7 +575,7 @@ class Gateway:
             raise GatewayError(400, "bad_request", "cursor 不合法")
         task = self._get_task(task_id)
         kind = self._kind(task)
-        if kind == "once":
+        if kind == "once" and not self._is_delayed(task):
             run_id = task.get("run_id")
             if not run_id:
                 return {"task_id": task_id, "kind": kind, "runs": [], "next_cursor": None}
@@ -582,7 +628,11 @@ class Gateway:
         else:
             if not isinstance(run_id, str) or not run_id or len(run_id) > 200 or "/" in run_id:
                 raise GatewayError(400, "bad_request", "run_id 不合法")
-            if self._kind(task) == "once" and run_id != task.get("run_id"):
+            if (
+                self._kind(task) == "once"
+                and not self._is_delayed(task)
+                and run_id != task.get("run_id")
+            ):
                 raise GatewayError(404, "run_not_found", "运行记录不存在")
             try:
                 run = self.dagu.get_run(task["dag_name"], run_id)
@@ -656,7 +706,7 @@ class Gateway:
     def _delete_task_runs(self, task):
         kind = self._kind(task)
         dag_name = task["dag_name"]
-        if kind == "once":
+        if kind == "once" and not self._is_delayed(task):
             run_id = task.get("run_id")
             if run_id:
                 try:
@@ -757,6 +807,23 @@ class Gateway:
                 if run_id:
                     task["run_id"] = run_id
                     self._stop_or_dequeue(task["dag_name"], run_id, run_status)
+            elif self._is_delayed(task):
+                run_id, run_status = self._latest_run_optional(task["dag_name"])
+                if run_id:
+                    task["run_id"] = run_id
+                    self._stop_or_dequeue(task["dag_name"], run_id, run_status)
+                try:
+                    self.dagu.set_suspend(task["dag_name"], True)
+                except DaguError as exc:
+                    if exc.status != 404:
+                        raise
+                if not run_id:
+                    # 还没触发时删除 DAG，避免以后恢复调度或调度器重启时补跑。
+                    try:
+                        self.dagu.delete_dag(task["dag_name"])
+                    except DaguError as exc:
+                        if exc.status != 404:
+                            raise
             elif task.get("run_id"):
                 run = self.dagu.get_run(task["dag_name"], task["run_id"])
                 run_status = self._run_status_label(run)

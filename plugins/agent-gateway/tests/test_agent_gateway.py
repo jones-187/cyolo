@@ -66,6 +66,8 @@ class FakeDagu(DaguClient):
         return {"spec": self.dags.get(name)}
 
     def set_suspend(self, name, suspend):
+        if name not in self.dags:
+            raise DaguError("not found", 404, "not_found")
         self.suspended.append((name, suspend))
 
     def start_dag(self, name, dag_run_id, labels=None, singleton=True):
@@ -83,6 +85,8 @@ class FakeDagu(DaguClient):
         return self.runs[(name, run_id)]
 
     def list_runs(self, name, limit=20):
+        if name not in self.dags:
+            raise DaguError("not found", 404, "not_found")
         return list(self.latest_runs.get(name, []))[:limit]
 
     def stop_run(self, name, run_id):
@@ -1050,6 +1054,223 @@ class GatewayTest(unittest.TestCase):
             ],
         )
 
+
+    def test_create_delayed_once_task_uses_own_dag_and_at_schedule(self):
+        run_at = "2099-12-24T09:15:00+08:00"
+        view = self.gateway.create_task(
+            {
+                "prompt": "明天再检查一次",
+                "run_at": run_at,
+                "name": "延时检查",
+                "slug": "delayed-check",
+                "description": "只跑一次",
+            }
+        )
+        task_id = view["id"]
+        dag_name = f"agent-once-{task_id}"
+        self.assertEqual(view["kind"], "once")
+        self.assertIsNone(view["schedule"])
+        self.assertEqual(view["run_at"], run_at)
+        self.assertEqual(view["state"], "scheduled")
+        self.assertEqual(view["dag_name"], dag_name)
+        self.assertEqual(view["name"], "延时检查")
+        self.assertEqual(view["slug"], "delayed-check")
+        self.assertEqual(view["description"], "只跑一次")
+        self.assertIsNone(view["run_id"])
+        self.assertIsNone(view["run_status"])
+        self.assertEqual(self.dagu.created, [dag_name])
+        self.assertEqual(self.dagu.started, [])
+        self.assertEqual(self.dagu.suspended, [(dag_name, False)])
+        spec = self.dagu.dags[dag_name]
+        self.assertIn(f"schedule:\n  - at: '{run_at}'", spec)
+        self.assertIn("description: '延时检查：只跑一次'", spec)
+        self.assertNotIn("明天再检查一次", spec)
+        prompt_path = Path(self.config["state_dir"]) / "prompts" / f"{task_id}.txt"
+        self.assertIn(f"prompt=$(cat '{prompt_path}') || exit 1", spec)
+        self.assertIn(f"CYOLO_TASK_ID='{task_id}'", spec)
+        self.assertIn("CYOLO_TASK_SLUG='delayed-check'", spec)
+        self.assertIn(f"CYOLO_TASK_DAG_NAME='{dag_name}'", spec)
+        self.assertIn('CYOLO_TASK_RUN_ID="$DAG_RUN_ID"', spec)
+        self.assertEqual(prompt_path.read_text(encoding="utf-8"), "明天再检查一次")
+        self.assertEqual(stat.S_IMODE(prompt_path.stat().st_mode), 0o600)
+
+    def test_rejects_bad_run_at_and_conflict_with_schedule(self):
+        bad_values = (
+            None,
+            "",
+            123,
+            "2099-01-01T09:00:00",
+            "2099-01-01T09:00:30+08:00",
+            "2000-01-01T00:00:00+08:00",
+            "2099-02-30T09:00:00+08:00",
+            "2099-01-01 09:00:00+08:00",
+            "2099-12-24T09:15:00+0800",
+        )
+        for bad in bad_values:
+            with self.subTest(run_at=bad):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.create_task({"prompt": "hi", "run_at": bad})
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(ctx.exception.code, "bad_request")
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task(
+                {
+                    "prompt": "hi",
+                    "schedule": "0 9 * * *",
+                    "run_at": "2099-12-24T09:15:00+08:00",
+                }
+            )
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.dagu.created, [])
+
+    def test_delayed_once_refreshes_run_after_schedule_fires(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        initial = self.gateway.get_task(view["id"])
+        self.assertEqual(initial["state"], "scheduled")
+        self.assertIsNone(initial["run_id"])
+        self.assertIsNone(initial["run_status"])
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "running"}
+        ]
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "running"}
+        running = self.gateway.get_task(view["id"])
+        self.assertEqual(running["state"], "running")
+        self.assertEqual(running["run_id"], "run-1")
+        self.assertEqual(running["run_status"], "running")
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "succeeded"}
+        done = self.gateway.get_task(view["id"])
+        self.assertEqual(done["state"], "succeeded")
+        self.assertEqual(done["run_status"], "succeeded")
+        self.assertEqual(self.dagu.started, [])
+
+    def test_delayed_once_cancel_before_fire_deletes_dag_and_keeps_cancelled(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        cancelled = self.gateway.cancel_task(view["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(self.dagu.deleted_dags, [dag_name])
+        self.assertEqual(self.dagu.stopped, [])
+        self.assertEqual(self.dagu.dequeued, [])
+        self.assertIn((dag_name, True), self.dagu.suspended)
+        detail = self.gateway.get_task(view["id"])
+        self.assertEqual(detail["state"], "cancelled")
+        self.assertNotIn("dagu_error", detail)
+        self.assertEqual(self.gateway.list_task_runs(view["id"])["runs"], [])
+        self.assertEqual(self.gateway.cancel_task(view["id"])["state"], "cancelled")
+        self.assertEqual(self.dagu.deleted_dags, [dag_name])
+        result = self.gateway.delete_task(view["id"])
+        self.assertEqual(result, {"id": view["id"], "deleted": True})
+        self.assertNotIn(view["id"], self.gateway.store.tasks)
+
+    def test_delayed_once_cancel_stops_active_run(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "running"}
+        ]
+        cancelled = self.gateway.cancel_task(view["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertEqual(cancelled["run_id"], "run-1")
+        self.assertEqual(self.dagu.stopped, [(dag_name, "run-1")])
+        self.assertEqual(self.dagu.deleted_dags, [])
+        self.assertIn((dag_name, True), self.dagu.suspended)
+
+    def test_delayed_once_runs_logs_and_delete_flow(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {
+                "dagRunId": "run-1",
+                "statusLabel": "succeeded",
+                "startedAt": "2099-12-24T09:15:00+08:00",
+            }
+        ]
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "succeeded"}
+        self.dagu.step_logs[(dag_name, "run-1", "wake_pi", "stdout")] = "delayed ok\n"
+        self.dagu.step_logs[(dag_name, "run-1", "wake_pi", "stderr")] = ""
+        runs = self.gateway.list_task_runs(view["id"])
+        self.assertEqual(runs["kind"], "once")
+        self.assertEqual([run["run_id"] for run in runs["runs"]], ["run-1"])
+        log = self.gateway.get_task_log(view["id"], run_id="run-1")
+        self.assertEqual(log["run_id"], "run-1")
+        self.assertEqual(log["run_status"], "succeeded")
+        self.assertEqual(log["stdout"], "delayed ok\n")
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.update_task(view["id"], {"prompt": "new"})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "not_supported")
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.run_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "not_supported")
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.disable_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "not_supported")
+        result = self.gateway.delete_task(view["id"])
+        self.assertEqual(result, {"id": view["id"], "deleted": True})
+        self.assertEqual(self.dagu.deleted_runs, [(dag_name, "run-1")])
+        self.assertEqual(self.dagu.deleted_dags, [dag_name])
+        self.assertNotIn(view["id"], self.gateway.store.tasks)
+
+    def test_delete_delayed_once_task_rejects_active_run(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "running"}
+        ]
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.delete_task(view["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "task_active")
+        self.assertEqual(self.dagu.deleted_runs, [])
+        self.assertEqual(self.dagu.deleted_dags, [])
+        self.assertIsNotNone(self.gateway.get_task(view["id"]))
+
+    def test_render_delayed_once_rejects_bad_dag_name_and_conflicts(self):
+        common = {
+            "task_id": "abc",
+            "state_dir": self.config["state_dir"],
+            "profile_cfg": self.config["profiles"]["pi-default"],
+            "settings": self.config,
+            "run_at": "2099-12-24T09:15:00+08:00",
+        }
+        for dag_name in ("agent-once", "agent-cron-abc", "other-abc"):
+            with self.subTest(dag_name=dag_name):
+                with self.assertRaises(TemplateError):
+                    render_pi_task("pi-default", dag_name=dag_name, **common)
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                dag_name="agent-once-abc",
+                schedule="0 9 * * *",
+                task_id="abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+                run_at="2099-12-24T09:15:00+08:00",
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                dag_name="agent-once-abc",
+                task_id="abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+                run_at="2099-12-24T09:15:30+08:00",
+            )
 
 class ProfilesHttpTest(unittest.TestCase):
     def setUp(self):

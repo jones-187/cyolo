@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from .cron import validate_cron
+from .run_at import validate_run_at
 
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,24}$")
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
@@ -64,14 +65,26 @@ def render_pi_task(
     profile_cfg,
     settings,
     schedule=None,
+    run_at=None,
     description=None,
     slug=None,
 ):
-    """渲染一份一次性或周期 pi 任务的 DAG YAML。"""
+    """渲染一份一次性、延时一次性或周期 pi 任务的 DAG YAML。"""
     validate_task_id(task_id)
     slug = "" if slug is None else validate_slug(slug)
+    if schedule is not None and run_at is not None:
+        raise TemplateError("schedule 和 run_at 不能同时指定")
     normalized_schedule = None
-    if schedule is None:
+    normalized_run_at = None
+    if run_at is not None:
+        if not ONCE_DAG_NAME_RE.match(dag_name) or dag_name == ONCE_DAG_NAME:
+            raise TemplateError("延时一次性任务的 DAG 名必须使用 agent-once- 前缀")
+        try:
+            normalized_run_at = validate_run_at(run_at)
+        except ValueError as exc:
+            raise TemplateError(str(exc)) from None
+        template_path = TEMPLATE_DIR / f"{template_name}-at.yaml.tmpl"
+    elif schedule is None:
         if not ONCE_DAG_NAME_RE.match(dag_name):
             raise TemplateError("一次性任务的 DAG 名必须是 agent-once 或旧 agent-once- 前缀")
         template_path = TEMPLATE_DIR / f"{template_name}.yaml.tmpl"
@@ -86,7 +99,9 @@ def render_pi_task(
     if not template_path.is_file():
         raise TemplateError(f"找不到模板：{template_name}")
     if description is None:
-        description = "cyolo 网关周期任务" if schedule is not None else "cyolo 网关一次性任务"
+        description = (
+            "cyolo 网关周期任务" if schedule is not None else "cyolo 网关一次性任务"
+        )
 
     prompt_dir = Path(state_dir) / "prompts"
     prompt_path = prompt_dir / f"{task_id}.txt"
@@ -107,6 +122,8 @@ def render_pi_task(
     }
     if normalized_schedule is not None:
         values["@@SCHEDULE@@"] = normalized_schedule
+    if normalized_run_at is not None:
+        values["@@RUN_AT@@"] = normalized_run_at
     text = template_path.read_text(encoding="utf-8")
     for token, value in values.items():
         text = text.replace(token, value)

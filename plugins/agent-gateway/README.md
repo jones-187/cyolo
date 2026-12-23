@@ -1,6 +1,6 @@
 # agent-gateway 可选插件
 
-宿主网关和 Dagu 调度，让容器里的 `pi` 通过 HTTP 预约一次性或周期无头任务。不安装这个插件时，`cyolo` 核心照常使用。
+宿主网关和 Dagu 调度，让容器里的 `pi` 通过 HTTP 预约一次性、延时一次性或周期无头任务。不安装这个插件时，`cyolo` 核心照常使用。
 
 插件依赖核心的 `scripts/cyolo_env.sh` 环境变量透传逻辑；网关 token 的读取放在本目录 `bin/cyolo-env.sh`，由核心的可选插件钩子加载。
 
@@ -67,15 +67,15 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 ## 任务名称与描述
 
-创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。网关通过 `CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID` 四个环境变量向任务传任务标识，定义见 `docs/dagu-agent-gateway.md`。
+创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。立即一次性任务仍共用 `agent-once`；延时一次性任务传 `run_at`（带时区的 RFC 3339 时间，秒固定为 00），使用独立 DAG `agent-once-<id>`，由 Dagu 到点只运行一次。名称和描述写进周期任务和延时一次性任务 DAG 的 `description`；立即一次性任务只保存在网关索引里。网关通过 `CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID` 四个环境变量向任务传任务标识，定义见 `docs/dagu-agent-gateway.md`。
 
 ## 查看失败原因与删除
 
-网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。`wake_pi` 的 `stdout` 开头会打印本次运行的提示词原文，之后是 pi 输出。周期任务可用 `POST /v1/tasks/{id}/run` 立即触发一次，不改调度状态。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
+网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。`wake_pi` 的 `stdout` 开头会打印本次运行的提示词原文，之后是 pi 输出。周期任务可用 `POST /v1/tasks/{id}/run` 立即触发一次，不改调度状态；一次性任务（含延时一次性）不支持立即触发。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
 
-修改周期任务用 `PATCH /v1/tasks/{id}`，可传 `prompt`、`name`、`description`、`schedule`，保留任务 ID、DAG 名和运行历史；一次性任务不支持修改。任务排队或运行中只能改 `prompt`，改名称、描述或调度返回 409 `task_active`。接口和字段说明见 `docs/dagu-agent-gateway.md`。
+修改周期任务用 `PATCH /v1/tasks/{id}`，可传 `prompt`、`name`、`description`、`schedule`，保留任务 ID、DAG 名和运行历史；一次性任务（含延时一次性）不支持修改。任务排队或运行中只能改 `prompt`，改名称、描述或调度返回 409 `task_active`。接口和字段说明见 `docs/dagu-agent-gateway.md`。
 
-删除任务用 `DELETE /v1/tasks/{id}`。运行中的任务需要先取消；一次性任务只删除本次运行，周期任务删除自己的全部运行记录和 DAG，同时清理 prompt 和索引。接口和字段说明见 `docs/dagu-agent-gateway.md`。
+删除任务用 `DELETE /v1/tasks/{id}`。运行中的任务需要先取消；立即一次性任务只删除本次运行，延时一次性任务和周期任务删除自己的全部运行记录和 DAG，同时清理 prompt 和索引。接口和字段说明见 `docs/dagu-agent-gateway.md`。
 
 本地专用挂载只写 `pi/docker-compose.override.yml`；只读挂载最小目录，不要挂包含密码和 API key 的整个 Dagu 状态目录，也不要挂 `~/.config/cyolo/env`。规则见 `docs/dagu-agent-gateway.md` 的「本地挂载规则」。
 
