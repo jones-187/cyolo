@@ -6,7 +6,6 @@ HTTP 层只做鉴权和解析，任务校验、状态机和 Dagu 调用都在这
 from __future__ import annotations
 
 import os
-import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +19,7 @@ from .templates import (
     TASK_ID_RE,
     TemplateError,
     render_pi_task,
+    validate_slug,
 )
 
 TERMINAL_STOPPED_STATES = ("disabled", "cancelled")
@@ -33,7 +33,6 @@ FAILED_RUN_STATUSES = (
     "rejected",
     "partially_succeeded",
 )
-SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
 NAME_MAX_LEN = 60
 DESCRIPTION_MAX_LEN = 200
 UPDATE_FIELDS = {"prompt", "name", "description", "schedule"}
@@ -67,14 +66,14 @@ def _validate_task_text(value, field, max_len):
 def _validate_slug(value):
     if not isinstance(value, str):
         raise GatewayError(400, "bad_request", "slug 必须是字符串")
-    slug = value.strip()
-    if not SLUG_RE.match(slug):
+    try:
+        return validate_slug(value.strip())
+    except TemplateError:
         raise GatewayError(
             400,
             "bad_request",
             "slug 只能包含小写字母、数字和连字符，不能以连字符开头或结尾，最长 20 个字符",
-        )
-    return slug
+        ) from None
 
 
 def _parse_task_metadata(payload):
@@ -360,6 +359,7 @@ class Gateway:
                 settings=self.config,
                 schedule=schedule,
                 description=dag_description,
+                slug=slug,
             )
         except TemplateError as exc:
             raise GatewayError(500, "template_error", str(exc)) from None
@@ -447,6 +447,7 @@ class Gateway:
                     settings=self.config,
                     schedule=new_schedule,
                     description=dag_description,
+                    slug=task.get("slug"),
                 )
             except TemplateError as exc:
                 raise GatewayError(500, "template_error", str(exc)) from None

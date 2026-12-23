@@ -78,6 +78,7 @@
 
 - 技能是固定的，不要把某个任务的专属要求写死在技能里。长期通用的要求和灵活约定写在工作目录的 `AGENTS.md`；Pi 启动时会读取当前目录及其父目录的 `AGENTS.md`。
 - 创建任务前，agent 先调用 `GET /v1/profiles` 取 profile 的 `cwd`，再读取 `<cwd>/AGENTS.md`；任务运行时 Pi 的当前目录就是这个 `cwd`，也会自动读取该目录的 `AGENTS.md`。
+- 模板在启动无头 `pi` 前设置任务标识环境变量：`CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID`。这些变量经现有环境变量透传逻辑按名字进入容器，值不出现在容器参数里。提示词原文不含任务标识，修改 prompt 也不影响。一次性任务的 `CYOLO_TASK_ID` 和 `CYOLO_TASK_RUN_ID` 取 `$DAG_RUN_ID`，`CYOLO_TASK_SLUG` 为空。
 - 推荐单独创建一个专用的 Pi 工作目录，例如 `$HOME/projects/agent-tasks`，不要直接使用业务代码仓库作为预约任务的工作目录。容器挂载了 `$HOME/projects`，宿主和容器看到同一路径。
 - 把网关配置里的 `host_workdir`、`profiles.pi-default.cwd` 和 `runtime_dir` 指向这个专用目录；示例见 `gateway/config.example.json`。
 - 插件自带的通用默认文件在 `plugins/agent-gateway/workspace/`：`AGENTS.md`、`README.md`、`bin/notify-webhook.sh`、`templates/report.html`。用 `plugins/agent-gateway/bin/cyolo-agent-gateway-install-workspace [目标目录]` 安装到专用工作目录，默认目标是 `$HOME/projects/agent-tasks`。
@@ -169,7 +170,7 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 手动触发接口：临时周期任务验证 `POST /v1/tasks/{id}/run` 返回新 `run_id`，任务状态保持 `scheduled`，实际运行成功并可用 `/log?run_id=` 读取；清理后临时任务和 DAG 已删除。
 - 暂停状态修复：删除并重建同名 slug 的周期任务后，Dagu `suspended` 为 `false`；当前 `agent-cron-laser-pilot-dirty` 已恢复调度，临时 `suspend-smoke` 验证后已清理。
 - 网关调用 Dagu 的删除和运行列表接口已核实：删除 DAG 不会自动删除其运行记录；周期任务删除时先分页收集全部运行并删除。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 49 项通过。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 69 项通过。
 
 ## 当前状态与待验证
 

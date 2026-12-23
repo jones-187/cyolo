@@ -126,6 +126,17 @@ def make_config(root):
     }
 
 
+def _wake_pi_command(spec):
+    lines = spec.splitlines()
+    start = lines.index("    run: |") + 1
+    command = []
+    for line in lines[start:]:
+        if not line.startswith("      "):
+            break
+        command.append(line[6:])
+    return "\n".join(command)
+
+
 class GatewayTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -189,6 +200,51 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn("one prompt", once_spec)
         self.assertNotIn("cron prompt", periodic_spec)
 
+    def test_dag_templates_pass_task_identity_env_names(self):
+        periodic = self.gateway.create_task(
+            {
+                "prompt": "cron prompt",
+                "slug": "identity-check",
+                "schedule": "0 9 * * *",
+            }
+        )
+        periodic_spec = self.dagu.dags[periodic["dag_name"]]
+        self.assertIn(f"CYOLO_TASK_ID='{periodic['id']}'", periodic_spec)
+        self.assertIn("CYOLO_TASK_SLUG='identity-check'", periodic_spec)
+        self.assertIn("CYOLO_TASK_DAG_NAME='agent-cron-identity-check'", periodic_spec)
+        self.assertIn('CYOLO_TASK_RUN_ID="$DAG_RUN_ID"', periodic_spec)
+
+        once = self.gateway.create_task({"prompt": "once prompt"})
+        once_spec = self.dagu.dags["agent-once"]
+        self.assertIn('CYOLO_TASK_ID="$DAG_RUN_ID"', once_spec)
+        self.assertIn("CYOLO_TASK_SLUG=''", once_spec)
+        self.assertIn("CYOLO_TASK_DAG_NAME='agent-once'", once_spec)
+        self.assertIn('CYOLO_TASK_RUN_ID="$DAG_RUN_ID"', once_spec)
+        self.assertNotIn(periodic["id"], once_spec)
+
+        no_slug = self.gateway.create_task(
+            {"prompt": "no slug prompt", "schedule": "0 9 * * *"}
+        )
+        no_slug_spec = self.dagu.dags[no_slug["dag_name"]]
+        self.assertIn("CYOLO_TASK_SLUG=''", no_slug_spec)
+        self.assertIn(
+            f"CYOLO_TASK_DAG_NAME='agent-cron-{no_slug['id']}'", no_slug_spec
+        )
+
+    def test_patch_periodic_task_keeps_identity_env_names(self):
+        view = self.gateway.create_task(
+            {
+                "prompt": "cron prompt",
+                "slug": "identity-patch",
+                "schedule": "0 9 * * *",
+            }
+        )
+        self.gateway.update_task(view["id"], {"description": "新描述"})
+        spec = self.dagu.dags[view["dag_name"]]
+        self.assertIn(f"CYOLO_TASK_ID='{view['id']}'", spec)
+        self.assertIn("CYOLO_TASK_SLUG='identity-patch'", spec)
+        self.assertIn("CYOLO_TASK_DAG_NAME='agent-cron-identity-patch'", spec)
+
     def test_rendered_wake_pi_command_logs_prompt_and_pipes_same_text(self):
         fake = self.root / "fake-headless.sh"
         fake.write_text(
@@ -200,16 +256,9 @@ class GatewayTest(unittest.TestCase):
         prompt = "第一行\n第二行 $(echo bad) `x` \"quoted\""
         view = self.gateway.create_task({"prompt": prompt})
         spec = self.dagu.dags["agent-once"]
-        lines = spec.splitlines()
-        start = lines.index("    run: |") + 1
-        command = []
-        for line in lines[start:]:
-            if not line.startswith("      "):
-                break
-            command.append(line[6:])
         env = dict(os.environ, DAG_RUN_ID=view["id"])
         result = subprocess.run(
-            ["sh", "-c", "\n".join(command)],
+            ["sh", "-c", _wake_pi_command(spec)],
             env=env,
             text=True,
             capture_output=True,
@@ -221,6 +270,55 @@ class GatewayTest(unittest.TestCase):
         self.assertIn("===== 输出 =====", result.stdout)
         self.assertIn("ARGV:--workdir " + str(self.root), result.stdout)
         self.assertIn("STDIN:\n" + prompt + "\n", result.stdout)
+
+    def test_rendered_wake_pi_command_passes_task_identity_env(self):
+        fake = self.root / "fake-headless-env.sh"
+        fake.write_text(
+            "#!/bin/sh\nenv | grep '^CYOLO_TASK_' | sort\ncat >/dev/null\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        self.config["headless_script"] = str(fake)
+        periodic = self.gateway.create_task(
+            {
+                "prompt": "cron prompt",
+                "slug": "identity-run",
+                "schedule": "0 9 * * *",
+            }
+        )
+        env = dict(os.environ, DAG_RUN_ID="run-42")
+        periodic_result = subprocess.run(
+            ["sh", "-c", _wake_pi_command(self.dagu.dags[periodic["dag_name"]])],
+            env=env,
+            text=True,
+            capture_output=True,
+            cwd=self.root,
+        )
+        self.assertEqual(periodic_result.returncode, 0, periodic_result.stderr)
+        for line in (
+            f"CYOLO_TASK_ID={periodic['id']}",
+            "CYOLO_TASK_SLUG=identity-run",
+            "CYOLO_TASK_DAG_NAME=agent-cron-identity-run",
+            "CYOLO_TASK_RUN_ID=run-42",
+        ):
+            self.assertIn(line, periodic_result.stdout)
+
+        once = self.gateway.create_task({"prompt": "once prompt"})
+        once_result = subprocess.run(
+            ["sh", "-c", _wake_pi_command(self.dagu.dags["agent-once"])],
+            env=dict(os.environ, DAG_RUN_ID=once["id"]),
+            text=True,
+            capture_output=True,
+            cwd=self.root,
+        )
+        self.assertEqual(once_result.returncode, 0, once_result.stderr)
+        for line in (
+            f"CYOLO_TASK_ID={once['id']}",
+            "CYOLO_TASK_SLUG=",
+            "CYOLO_TASK_DAG_NAME=agent-once",
+            f"CYOLO_TASK_RUN_ID={once['id']}",
+        ):
+            self.assertIn(line, once_result.stdout)
 
     def test_create_task_rejects_missing_env_file(self):
         Path(self.config["dagu_env_file"]).unlink()
@@ -1103,6 +1201,17 @@ class ProfilesHttpTest(unittest.TestCase):
                 profile_cfg=self.config["profiles"]["pi-default"],
                 settings=self.config,
                 schedule="@daily",
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                task_id="abc",
+                dag_name="agent-cron-abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+                schedule="0 9 * * *",
+                slug="Bad Slug",
             )
 
 

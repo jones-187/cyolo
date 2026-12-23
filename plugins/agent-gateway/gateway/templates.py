@@ -11,6 +11,7 @@ from pathlib import Path
 from .cron import validate_cron
 
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,24}$")
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$")
 ONCE_DAG_NAME = "agent-once"
 ONCE_DAG_NAME_RE = re.compile(r"^agent-once(?:-[a-z0-9-]{1,24})?$")
 # 总长度不超过 Dagu 的 40 字符限制；旧名 agent-cron-<id> 仍匹配。
@@ -30,6 +31,12 @@ def validate_task_id(task_id):
     if not TASK_ID_RE.match(task_id):
         raise TemplateError("任务 id 不合法")
     return task_id
+
+
+def validate_slug(slug):
+    if not isinstance(slug, str) or not SLUG_RE.match(slug):
+        raise TemplateError("slug 不合法")
+    return slug
 
 
 def _safe_path(value, label):
@@ -58,9 +65,11 @@ def render_pi_task(
     settings,
     schedule=None,
     description=None,
+    slug=None,
 ):
     """渲染一份一次性或周期 pi 任务的 DAG YAML。"""
     validate_task_id(task_id)
+    slug = "" if slug is None else validate_slug(slug)
     normalized_schedule = None
     if schedule is None:
         if not ONCE_DAG_NAME_RE.match(dag_name):
@@ -83,6 +92,8 @@ def render_pi_task(
     prompt_path = prompt_dir / f"{task_id}.txt"
     values = {
         "@@DAG_NAME@@": dag_name,
+        "@@TASK_ID@@": task_id,
+        "@@SLUG@@": slug,
         "@@DESCRIPTION@@": _yaml_quote(description, "description"),
         "@@QUEUE@@": _safe_path(settings["queue"], "queue"),
         "@@RETENTION_DAYS@@": str(int(settings["history_retention_days"])),

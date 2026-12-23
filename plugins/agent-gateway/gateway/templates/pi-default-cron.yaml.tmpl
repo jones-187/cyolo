@@ -10,5 +10,5 @@ steps:
     run: |
       prompt=$(cat '@@PROMPT_PATH@@') || exit 1
       printf '===== 提示词 =====\n%s\n===== 输出 =====\n' "$prompt"
-      printf '%s\n' "$prompt" | '@@HEADLESS_SCRIPT@@' --workdir '@@CWD@@'
+      printf '%s\n' "$prompt" | CYOLO_TASK_ID='@@TASK_ID@@' CYOLO_TASK_SLUG='@@SLUG@@' CYOLO_TASK_DAG_NAME='@@DAG_NAME@@' CYOLO_TASK_RUN_ID="$DAG_RUN_ID" '@@HEADLESS_SCRIPT@@' --workdir '@@CWD@@'
     timeout_sec: @@TIMEOUT_SEC@@

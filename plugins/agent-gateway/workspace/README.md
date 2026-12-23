@@ -7,7 +7,7 @@ Dagu 预约任务的工作目录。容器里 pi 的初始工作目录就是本�
 ```
 bin/notify-webhook.sh   企微群机器人推送封装
 templates/              可复用的提示词和报告模板
-tasks/<slug>/           周期任务跨运行保留的文件：原始需求、经验文档、自进化脚本
+tasks/<slug>/           周期任务跨运行保留的文件：原始需求、经验文档、自进化脚本；只允许写本任务的这个目录
 runs/<时间>-<主题>/      一个任务一个目录
   meta.txt              网关任务 id、创建时间、状态、原始 prompt 路径
   out/                  需要持久化的结论和报告
@@ -26,6 +26,7 @@ rm -rf runs/<时间>-<主题> tasks/<slug>
 ## 任务目录和网关任务对应
 
 - 目录名用“时间-主题”，网关任务 id 是 12 位十六进制，两者靠 `meta.txt` 对应。
+- 网关用环境变量传任务标识：`CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID`。任务用 `CYOLO_TASK_SLUG` 在 `tasks/<slug>/` 存原始需求和经验。
 - 原始 prompt 不在任务目录里存。网关把当前原文存在宿主状态目录的
   `cyolo-agent-gateway/prompts/<id>.txt`，该目录没挂进容器。
   每次运行使用的提示词原文会打印在 Dagu 的 `wake_pi` 步骤日志开头。

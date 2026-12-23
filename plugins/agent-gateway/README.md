@@ -67,7 +67,7 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 ## 任务名称与描述
 
-创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。
+创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。名称和描述写进 Dagu 的 `description`。一次性任务仍共用 `agent-once`。网关通过 `CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID` 四个环境变量向任务传任务标识，定义见 `docs/dagu-agent-gateway.md`。
 
 ## 查看失败原因与删除
 

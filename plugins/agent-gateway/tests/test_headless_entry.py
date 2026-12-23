@@ -105,6 +105,27 @@ class HeadlessEntryTest(unittest.TestCase):
         self.assertTrue(calls[0]["token_matches"])
         self.assertFalse(calls[0]["token_file_env_present"])
 
+    def test_task_identity_env_vars_are_passed_by_name(self):
+        home, project = self._setup_home()
+        identity = {
+            "CYOLO_TASK_ID": "abc123def456",
+            "CYOLO_TASK_SLUG": "evo-test",
+            "CYOLO_TASK_DAG_NAME": "agent-cron-evo-test",
+            "CYOLO_TASK_RUN_ID": "run-1",
+        }
+        result, calls = self.run_entry(
+            ["--workdir", str(project)],
+            home=home,
+            project=project,
+            extra_env=identity,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = calls[0]["argv"]
+        env_names = [argv[index + 1] for index, arg in enumerate(argv) if arg == "--env"]
+        for name in identity:
+            self.assertIn(name, env_names)
+        self.assertFalse(any("abc123def456" in arg for arg in argv))
+
     def test_rejects_workdir_outside_allowed_roots(self):
         home, project = self._setup_home()
         result, calls = self.run_entry(["--workdir", "/etc"], home=home, project=project)
