@@ -87,6 +87,14 @@
 - `AGENTS.md` 放通用输出位置、只读边界、通知方式等约定；单次 prompt 只写当次目标、目标仓库路径和特殊限制。任务要读其他仓库时，在 prompt 里写清楚路径，不要假设当前目录就是代码仓库。
 - `AGENTS.md`、prompt 和任务 description 都不要包含密钥、token、密码或生产查询结果。
 
+## 模板更新与已有任务
+
+- 两个 DAG 模板在 `plugins/agent-gateway/gateway/templates/`：`pi-default-cron.yaml.tmpl` 给周期任务，`pi-default.yaml.tmpl` 给一次性任务。模板里的 `@@...@@` 占位符由网关渲染时替换，提示词原文不进入模板。
+- DAG 定义在创建任务时渲染一次并存入 Dagu。之后修改模板文件，已保存的 DAG 定义不会自动跟着变。
+- 一次性任务共用 `agent-once`，下次创建一次性任务时会用新模板更新这份共享 DAG。
+- 周期任务的 DAG 各自独立，只在创建时和 `PATCH /v1/tasks/{id}` 修改 `name`、`description` 或 `schedule` 时重新渲染。修改模板后，要给每个已有周期任务触发一次重新渲染，例如传入当前 `description` 原值调用 `PATCH`。
+- 改完模板并重启网关后，建议用临时周期任务跑一轮，确认新模板的内容在真实链路里生效。
+
 ## 安全防线
 
 - Dagu 执行步骤时会清空宿主环境变量，只传递 DAG 和步骤显式声明的变量。模板用顶层 `dotenv` 指向宿主 `~/.config/cyolo/env`，再由无头脚本复用共享黑名单把非黑名单变量按名字传入容器；环境文件的值不写入 DAG YAML。
