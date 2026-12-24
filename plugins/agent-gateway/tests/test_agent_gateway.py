@@ -63,7 +63,9 @@ class FakeDagu(DaguClient):
         self.updated.append(name)
 
     def get_spec(self, name):
-        return {"spec": self.dags.get(name)}
+        if name not in self.dags:
+            raise DaguError("not found", 404, "not_found")
+        return {"spec": self.dags[name]}
 
     def set_suspend(self, name, suspend):
         if name not in self.dags:
@@ -1146,6 +1148,146 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(done["run_status"], "succeeded")
         self.assertEqual(self.dagu.started, [])
 
+    def test_dag_templates_include_agent_task_and_kind_labels(self):
+        once = self.gateway.create_task({"prompt": "once prompt"})
+        once_spec = self.dagu.dags["agent-once"]
+        self.assertIn("labels: ['agent-task', 'agent-once']", once_spec)
+        self.assertNotIn(f"task={once['id']}", once_spec)
+
+        periodic = self.gateway.create_task(
+            {"prompt": "cron prompt", "schedule": "0 9 * * *"}
+        )
+        periodic_spec = self.dagu.dags[periodic["dag_name"]]
+        self.assertIn("labels: ['agent-task', 'agent-periodic']", periodic_spec)
+        self.assertNotIn(f"task={periodic['id']}", periodic_spec)
+
+        delayed = self.gateway.create_task(
+            {"prompt": "delayed prompt", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        delayed_spec = self.dagu.dags[delayed["dag_name"]]
+        self.assertIn("labels: ['agent-task', 'agent-once']", delayed_spec)
+        self.assertNotIn(f"task={delayed['id']}", delayed_spec)
+
+    def test_delayed_once_clears_schedule_after_terminal_run(self):
+        view = self.gateway.create_task(
+            {
+                "prompt": "delayed",
+                "run_at": "2099-12-24T09:15:00+08:00",
+                "name": "延时清理",
+                "description": "跑完去掉调度",
+            }
+        )
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "running"}
+        ]
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "running"}
+        self.assertEqual(self.gateway.get_task(view["id"])["state"], "running")
+        self.assertIn("schedule:", self.dagu.dags[dag_name])
+        self.assertEqual(self.dagu.updated, [])
+
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "succeeded"}
+        done = self.gateway.get_task(view["id"])
+        self.assertEqual(done["state"], "succeeded")
+        self.assertEqual(self.dagu.updated, [dag_name])
+        spec = self.dagu.dags[dag_name]
+        self.assertNotIn("schedule:", spec)
+        self.assertNotIn("2099-12-24T09:15:00+08:00", spec)
+        self.assertIn("description: '延时清理：跑完去掉调度'", spec)
+        self.assertIn("labels: ['agent-task', 'agent-once']", spec)
+
+        self.gateway.get_task(view["id"])
+        self.assertEqual(self.dagu.updated, [dag_name])
+
+    def test_delayed_once_clears_schedule_after_failed_run(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "failed"}
+        ]
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "failed"}
+        self.assertEqual(self.gateway.get_task(view["id"])["state"], "failed")
+        self.assertNotIn("schedule:", self.dagu.dags[dag_name])
+
+    def test_sync_dags_relabels_old_specs_and_skips_missing(self):
+        from gateway.sync_dags import sync_all
+
+        periodic = self.gateway.create_task(
+            {"prompt": "cron", "schedule": "0 9 * * *"}
+        )
+        delayed = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = periodic["dag_name"]
+        self.dagu.dags[dag_name] = "name: old-dag\nlabels: ['kind=periodic', 'task=old']\n"
+        self.gateway.store.tasks[delayed["id"]]["state"] = "succeeded"
+        self.gateway.store.tasks[delayed["id"]]["schedule_cleared"] = False
+
+        self.gateway.create_task({"prompt": "shared once"})
+        legacy = self.gateway.create_task({"prompt": "legacy"})
+        self.gateway.store.tasks[legacy["id"]]["dag_name"] = "agent-once-missing"
+
+        results = dict(sync_all(self.gateway, self.dagu))
+        self.assertEqual(results[dag_name], "updated")
+        self.assertIn(
+            "labels: ['agent-task', 'agent-periodic']",
+            self.dagu.dags[dag_name],
+        )
+        self.assertEqual(results[delayed["dag_name"]], "updated")
+        delayed_spec = self.dagu.dags[delayed["dag_name"]]
+        self.assertIn("labels: ['agent-task', 'agent-once']", delayed_spec)
+        self.assertNotIn("schedule:", delayed_spec)
+        self.assertTrue(self.gateway.store.tasks[delayed["id"]]["schedule_cleared"])
+        self.assertEqual(results["agent-once"], "updated")
+        self.assertEqual(results["agent-once-missing"], "missing")
+
+        again = dict(sync_all(self.gateway, self.dagu))
+        self.assertEqual(again[dag_name], "unchanged")
+        self.assertEqual(again[delayed["dag_name"]], "unchanged")
+
+        self.dagu.dags[dag_name] = "name: old-dag\n"
+        dry = dict(sync_all(self.gateway, self.dagu, dry_run=True))
+        self.assertEqual(dry[dag_name], "would_update")
+        self.assertEqual(self.dagu.dags[dag_name], "name: old-dag\n")
+
+    def test_delayed_once_clears_schedule_after_past_run_at(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        self.gateway.store.tasks[view["id"]]["run_at"] = "2020-01-01T09:15:00+08:00"
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"}
+        ]
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "succeeded"}
+        detail = self.gateway.get_task(view["id"])
+        self.assertEqual(detail["state"], "succeeded")
+        self.assertNotIn("dagu_error", detail)
+        self.assertNotIn("schedule:", self.dagu.dags[dag_name])
+
+    def test_delayed_once_keeps_schedule_when_clearing_fails(self):
+        view = self.gateway.create_task(
+            {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
+        )
+        dag_name = view["dag_name"]
+        self.dagu.latest_runs[dag_name] = [
+            {"dagRunId": "run-1", "statusLabel": "succeeded"}
+        ]
+        self.dagu.runs[(dag_name, "run-1")] = {"statusLabel": "succeeded"}
+
+        def fail_update(name, spec):
+            raise DaguError("boom", 500, "internal_error")
+
+        self.dagu.update_dag = fail_update
+        detail = self.gateway.get_task(view["id"])
+        self.assertEqual(detail["state"], "succeeded")
+        self.assertEqual(detail["run_status"], "succeeded")
+        self.assertIn("dagu_error", detail)
+        self.assertNotIn("schedule_cleared", self.gateway.store.tasks[view["id"]])
+        self.assertIn("schedule:", self.dagu.dags[dag_name])
+
     def test_delayed_once_cancel_before_fire_deletes_dag_and_keeps_cancelled(self):
         view = self.gateway.create_task(
             {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
@@ -1270,6 +1412,16 @@ class GatewayTest(unittest.TestCase):
                 profile_cfg=self.config["profiles"]["pi-default"],
                 settings=self.config,
                 run_at="2099-12-24T09:15:30+08:00",
+            )
+        with self.assertRaises(TemplateError):
+            render_pi_task(
+                "pi-default",
+                dag_name="agent-once-abc",
+                task_id="abc",
+                state_dir=self.config["state_dir"],
+                profile_cfg=self.config["profiles"]["pi-default"],
+                settings=self.config,
+                drop_schedule=True,
             )
 
 class ProfilesHttpTest(unittest.TestCase):

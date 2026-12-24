@@ -34,6 +34,7 @@ FAILED_RUN_STATUSES = (
     "rejected",
     "partially_succeeded",
 )
+TERMINAL_RUN_STATUSES = ("succeeded",) + FAILED_RUN_STATUSES
 NAME_MAX_LEN = 60
 DESCRIPTION_MAX_LEN = 200
 UPDATE_FIELDS = {"prompt", "name", "description", "schedule"}
@@ -260,6 +261,47 @@ class Gateway:
             task["updated_at"] = _now()
             self.store.save()
 
+    @staticmethod
+    def _dag_description(task):
+        display_name = task.get("name") or "一次性任务"
+        description = task.get("description")
+        return f"{display_name}：{description}" if description else display_name
+
+    def _clear_delayed_schedule(self, task):
+        """延时一次性任务进入终态后去掉 DAG 的 at 调度，使其不再算 active。
+
+        只改 DAG 定义，保留任务运行历史、prompt 和标签。
+        返回 None 表示成功或无需更新，失败时返回错误文本。
+        """
+        if task.get("schedule_cleared"):
+            return None
+        profile = (self.config.get("profiles") or {}).get(task["profile"])
+        if profile is None:
+            return "任务 profile 不存在"
+        try:
+            spec = render_pi_task(
+                profile["template"],
+                task_id=task["id"],
+                dag_name=task["dag_name"],
+                state_dir=self.state_dir,
+                profile_cfg=profile,
+                settings=self.config,
+                run_at=task["run_at"],
+                description=self._dag_description(task),
+                slug=task.get("slug"),
+                drop_schedule=True,
+            )
+        except TemplateError as exc:
+            return str(exc)
+        try:
+            self.dagu.update_dag(task["dag_name"], spec)
+        except DaguError as exc:
+            return str(exc)
+        task["schedule_cleared"] = True
+        task["updated_at"] = _now()
+        self.store.save()
+        return None
+
     def _refresh(self, task):
         """从 Dagu 读取最新运行状态；一次性任务更新任务状态，周期任务只刷新最近运行。"""
         dagu_error = None
@@ -290,6 +332,10 @@ class Gateway:
                 dagu_error = str(exc)
             else:
                 self._apply_run_state(task, run_status)
+                if run_status in TERMINAL_RUN_STATUSES and not task.get("schedule_cleared"):
+                    clear_error = self._clear_delayed_schedule(task)
+                    if clear_error:
+                        dagu_error = clear_error
             return run_status, dagu_error
         if task.get("run_id"):
             try:
@@ -369,8 +415,8 @@ class Gateway:
             dag_name = ONCE_DAG_NAME
         display_name = name or ("一次性任务" if kind == "once" else "周期任务")
         if kind == "periodic" or delayed:
-            dag_description = (
-                f"{display_name}：{description}" if description else display_name
+            dag_description = self._dag_description(
+                {"name": display_name, "description": description}
             )
         else:
             # 固定共享 DAG 的 description 不随单个任务变化。
@@ -416,12 +462,7 @@ class Gateway:
         try:
             if kind == "once" and not delayed:
                 self.dagu.ensure_dag(dag_name, spec)
-                returned = self.dagu.start_dag(
-                    dag_name,
-                    run_id,
-                    labels=["kind=once", f"task={task_id}"],
-                    singleton=False,
-                )
+                returned = self.dagu.start_dag(dag_name, run_id, singleton=False)
             else:
                 self.dagu.create_dag(dag_name, spec)
                 # Dagu 可能保留已删除同名 DAG 的暂停状态，创建后显式恢复调度。

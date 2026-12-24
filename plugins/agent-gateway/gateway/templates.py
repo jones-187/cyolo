@@ -68,19 +68,24 @@ def render_pi_task(
     run_at=None,
     description=None,
     slug=None,
+    drop_schedule=False,
 ):
     """渲染一份一次性、延时一次性或周期 pi 任务的 DAG YAML。"""
     validate_task_id(task_id)
     slug = "" if slug is None else validate_slug(slug)
     if schedule is not None and run_at is not None:
         raise TemplateError("schedule 和 run_at 不能同时指定")
+    if drop_schedule and run_at is None:
+        raise TemplateError("只有延时一次性任务可以清除调度")
     normalized_schedule = None
     normalized_run_at = None
     if run_at is not None:
         if not ONCE_DAG_NAME_RE.match(dag_name) or dag_name == ONCE_DAG_NAME:
             raise TemplateError("延时一次性任务的 DAG 名必须使用 agent-once- 前缀")
         try:
-            normalized_run_at = validate_run_at(run_at)
+            normalized_run_at = validate_run_at(
+                run_at, require_future=not drop_schedule
+            )
         except ValueError as exc:
             raise TemplateError(str(exc)) from None
         template_path = TEMPLATE_DIR / f"{template_name}-at.yaml.tmpl"
@@ -120,10 +125,20 @@ def render_pi_task(
         "@@PROMPT_PATH@@": _safe_path(str(prompt_path), "prompt_path"),
         "@@TIMEOUT_SEC@@": str(int(settings["step_timeout_sec"])),
     }
+    # 只放固定取值、低基数的标签：Dagu UI 的标签下拉会列出每个不同取值，
+    # 不能把任务 id 之类的逐任务值写进 DAG 顶层标签。
+    labels = ["agent-task", "agent-periodic" if normalized_schedule is not None else "agent-once"]
+    values["@@LABELS@@"] = (
+        "[" + ", ".join(_yaml_quote(label, "labels") for label in labels) + "]"
+    )
     if normalized_schedule is not None:
         values["@@SCHEDULE@@"] = normalized_schedule
     if normalized_run_at is not None:
-        values["@@RUN_AT@@"] = normalized_run_at
+        values["@@SCHEDULE_BLOCK@@"] = (
+            ""
+            if drop_schedule
+            else f"schedule:\n  - at: '{normalized_run_at}'\n"
+        )
     text = template_path.read_text(encoding="utf-8")
     for token, value in values.items():
         text = text.replace(token, value)

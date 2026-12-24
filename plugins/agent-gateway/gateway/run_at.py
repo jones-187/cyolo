@@ -13,7 +13,7 @@ MAX_LENGTH = 40
 RUN_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(?:Z|[+-]\d{2}:\d{2})$")
 
 
-def validate_run_at(value, now=None):
+def validate_run_at(value, now=None, require_future=True):
     """校验并返回 run_at 字符串。"""
     if not isinstance(value, str):
         raise ValueError("run_at 必须是 RFC 3339 时间字符串")
@@ -34,6 +34,6 @@ def validate_run_at(value, now=None):
     reference = now or datetime.now(timezone.utc)
     if reference.tzinfo is None:
         reference = reference.replace(tzinfo=timezone.utc)
-    if parsed <= reference:
+    if require_future and parsed <= reference:
         raise ValueError("run_at 必须晚于当前时间")
     return text

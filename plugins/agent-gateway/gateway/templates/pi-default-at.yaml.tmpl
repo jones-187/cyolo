@@ -1,7 +1,6 @@
 name: @@DAG_NAME@@
 description: @@DESCRIPTION@@
-schedule:
-  - at: '@@RUN_AT@@'
+@@SCHEDULE_BLOCK@@labels: @@LABELS@@
 dotenv: '@@DAGU_ENV_FILE@@'
 queue: @@QUEUE@@
 hist_retention_days: @@RETENTION_DAYS@@

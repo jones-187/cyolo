@@ -9,6 +9,7 @@
 - `bin/cyolo-agent-gateway`：网关启动入口
 - `bin/cyolo-headless-pi.sh`：无头调用入口，复用 core 的环境变量黑名单和网关 token 透传
 - `bin/cyolo-agent-gateway-install-workspace`：安装或更新专用工作目录的默认文件
+- `bin/cyolo-agent-gateway-sync-dags`：按当前模板同步已有任务的 DAG 定义（模板或标签规则变化后用，支持 `--dry-run`）
 - `gateway/`：网关源码、固定模板、配置样例
 - `deploy/`：systemd unit 样例、Dagu 配置样例、环境变量样例
 - `workspace/`：专用工作目录默认文件（`AGENTS.md`、`README.md`、通知脚本和报告模板）
@@ -67,7 +68,7 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 ## 任务名称与描述
 
-创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。立即一次性任务仍共用 `agent-once`；延时一次性任务传 `run_at`（带时区的 RFC 3339 时间，秒固定为 00），使用独立 DAG `agent-once-<id>`，由 Dagu 到点只运行一次。名称和描述写进周期任务和延时一次性任务 DAG 的 `description`；立即一次性任务只保存在网关索引里。网关通过 `CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID` 四个环境变量向任务传任务标识，定义见 `docs/dagu-agent-gateway.md`。
+创建任务可以传 `name`、`slug` 和 `description`。周期任务会用 `slug` 生成固定的可读 DAG 名，例如 `agent-cron-repo-weekday-check`；同一个 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。立即一次性任务仍共用 `agent-once`；延时一次性任务传 `run_at`（带时区的 RFC 3339 时间，秒固定为 00），使用独立 DAG `agent-once-<id>`，由 Dagu 到点只运行一次。名称和描述写进周期任务和延时一次性任务 DAG 的 `description`；立即一次性任务只保存在网关索引里。所有 DAG 顶层只带固定低基数标签：`agent-task`，以及 `agent-once`（一次性）或 `agent-periodic`（周期）；不把逐任务 id 写进 DAG 顶层标签，避免 Dagu UI 标签下拉被任务 id 塞满。Dagu UI Workflows 页可按标签过滤（`agent-once`、`agent-periodic`、`!agent-once`）。延时一次性任务进入终态后，网关会自动更新其 DAG 去掉 `at` 调度，保留运行历史、prompt 和标签，使其在 Dagu 的 `Active only`（`active=true`）视图中隐藏；立即一次性任务因共享无调度的 `agent-once`，早已不在 `Active only` 视图中。网关通过 `CYOLO_TASK_ID`、`CYOLO_TASK_SLUG`、`CYOLO_TASK_DAG_NAME`、`CYOLO_TASK_RUN_ID` 四个环境变量向任务传任务标识，定义见 `docs/dagu-agent-gateway.md`。
 
 ## 查看失败原因与删除
 

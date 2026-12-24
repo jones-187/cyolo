@@ -67,6 +67,8 @@
 - `POST /v1/tasks/{id}/run` 立即触发一次周期任务运行，不改变 `schedule`、`state` 或调度开关；调用 Dagu `/start`（`singleton: false`），返回包含新 `run_id` 和 `run_status` 的任务视图。一次性任务（含延时一次性）不支持，返回 409 `not_supported`。手动触发的运行和定时运行一样记录在 `/runs` 和 `/log?run_id=` 里。
 - 修改任务：`PATCH /v1/tasks/{id}`，仅周期任务支持，一次性任务（含延时一次性）返回 409 `not_supported`。请求体只允许 `prompt`、`name`、`description`、`schedule`，至少提供一个字段；未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 校验规则同创建，先写临时文件再原子替换 `prompts/<id>.txt`，文件权限保持 `0600`，下次运行生效，任务运行中也可以修改。修改 `name`、`description` 或 `schedule` 时重新渲染 DAG 定义并调用 Dagu 更新接口；如果任务最近一次运行处于排队或运行中，返回 409 `task_active`。任务处于 `disabled` 或 `cancelled` 时，更新 DAG 后重新设置 `suspend`，保持停用。返回更新后的任务视图，任务 id、`slug`、DAG 名和运行历史不变。
 - 立即一次性任务的 DAG 定义只有 `agent-once` 一个；旧版本创建的 `agent-once-<id>` 任务仍可查询、取消和看日志，但不影响新任务。
+- DAG 顶层标签：所有 DAG 只带固定低基数标签 `agent-task`，一次性任务（共享 `agent-once` 和各自独立的 `agent-once-<id>`）带 `agent-once`，周期任务带 `agent-periodic`。不把任务 id 写进 DAG 顶层标签，因为 Dagu UI 的标签下拉会列出每个不同取值，逐任务值会把下拉塞满；任务 id 仍在 DAG 名和网关索引里。立即一次性任务启动时不再追加运行级标签，Dagu 会自动把 DAG 标签记在运行上，且立即一次性任务的 `run_id` 就是任务 id。Dagu UI 的 Workflows 页支持按标签过滤，`agent-once` 只看一次性任务，`agent-periodic` 只看周期任务，`!agent-once` 可反选；REST API `GET /api/v1/dags?labels=` 和 `dagu history --labels` 支持同样语法（逗号 AND、`!` 取反、`*`/`?` 通配）。
+- Dagu 的 `Active only`（API `active=true`）只返回未 suspend 且带 schedule 或 restart policy 的 DAG。立即一次性任务共享无调度的 `agent-once`，完成后自动不出现在该视图。延时一次性任务进入终态（成功、失败等）后，网关会更新它的 DAG 定义去掉 `at` 调度；运行历史、prompt 和标签保留，DAG 在普通列表和标签筛选中仍可见但不再出现在 `Active only` 视图。该更新失败时任务状态不变，查询结果的 `dagu_error` 会带上失败原因，下次查询会重试。
 - 立即一次性任务取消只停止或移除本次运行，不会对共享 `agent-once` 执行 `suspend`。延时一次性任务取消时，如果还没触发，会先 `suspend` 再删除自己的 DAG，避免以后恢复调度或调度器重启时补跑；如果已经触发，会停止或移除本次运行并 `suspend`，保留运行历史。
 - 删除任务：`DELETE /v1/tasks/{id}`。运行中返回 409 `task_active`，需要先取消并等待运行停止。立即一次性任务只删除自己的运行记录，共享的 `agent-once` 和其他一次性任务不受影响；旧的 `agent-once-<id>` 会删除自己的运行记录和旧 DAG。延时一次性任务停用调度，删除自己的全部运行记录和独立 DAG。周期任务停用调度，删除全部运行记录和它自己的周期 DAG。删除同时清理 prompt 文件和任务索引，不可恢复。
 - 删除周期任务后，如果再用同一个 `slug` 创建新任务，网关会在创建 DAG 后显式设置 `suspend: false`，解除 Dagu 可能保留的同名 DAG 暂停状态。
@@ -93,8 +95,8 @@
 
 - 三个 DAG 模板在 `plugins/agent-gateway/gateway/templates/`：`pi-default-cron.yaml.tmpl` 给周期任务，`pi-default.yaml.tmpl` 给立即一次性任务，`pi-default-at.yaml.tmpl` 给延时一次性任务。模板里的 `@@...@@` 占位符由网关渲染时替换，提示词原文不进入模板。
 - DAG 定义在创建任务时渲染一次并存入 Dagu。之后修改模板文件，已保存的 DAG 定义不会自动跟着变。
-- 立即一次性任务共用 `agent-once`，下次创建立即一次性任务时会用新模板更新这份共享 DAG。延时一次性任务的 DAG 各自独立，只在创建时渲染一次。
-- 周期任务的 DAG 各自独立，只在创建时和 `PATCH /v1/tasks/{id}` 修改 `name`、`description` 或 `schedule` 时重新渲染。修改模板后，要给每个已有周期任务触发一次重新渲染，例如传入当前 `description` 原值调用 `PATCH`。
+- 立即一次性任务共用 `agent-once`，下次创建立即一次性任务时会用新模板更新这份共享 DAG。延时一次性任务的 DAG 各自独立，只在创建时和终态清理调度时渲染。
+- 周期任务的 DAG 各自独立，只在创建时和 `PATCH /v1/tasks/{id}` 修改 `name`、`description` 或 `schedule` 时重新渲染。修改模板或标签规则后，用 `plugins/agent-gateway/bin/cyolo-agent-gateway-sync-dags [--config <config.json>] [--dry-run]` 按当前模板同步索引里仍存在的所有 DAG：周期任务保留停用状态，已终态或已取消的延时一次性任务保持无调度形态，缺标签的旧 DAG 会补上新标签。单改某个周期任务也可以传当前 `description` 原值调用 `PATCH`。
 - 改完模板并重启网关后，建议用临时周期任务跑一轮，确认新模板的内容在真实链路里生效。
 
 ## 安全防线
@@ -167,6 +169,8 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 删除 DAG：`DELETE /api/v1/dags/{fileName}`，成功返回 204，不会自动删除该 DAG 的运行记录。
 - 一次性 `at` 调度：DAG 顶层 `schedule` 可以是列表，条目写 `at: <RFC 3339 时间>`；Dagu v2.3.10 起支持，当前 v2.31.1 的解析代码允许顶层列表中的 `at` 条目，触发后标记已消费，不会再次触发。
 - API 的 DAG 名约束为 `^[a-zA-Z0-9_-]+$`。
+- DAG 标签过滤：`GET /api/v1/dags?labels=agent-once` 支持多标签逗号 AND、`!` 取反和 glob；UI Workflows 页有同名标签过滤框，下拉会列出所有标签和标签取值，因此顶层标签只放固定低基数标签。
+- `GET /api/v1/dags?active=true` 只返回未 suspend 且有 schedule 或 restart policy 的 DAG。延时一次性任务触发后 `at` 调度仍残留在定义里，仍会被算作 active；用 `PUT /api/v1/dags/{fileName}/spec` 去掉 `schedule` 后不再 active，标签、运行历史和日志仍可查。
 
 ## 验证记录（2026-12-21）
 
@@ -182,7 +186,9 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 暂停状态修复：删除并重建同名 slug 的周期任务后，Dagu `suspended` 为 `false`；当前 `agent-cron-laser-pilot-dirty` 已恢复调度，临时 `suspend-smoke` 验证后已清理。
 - 网关调用 Dagu 的删除和运行列表接口已核实：删除 DAG 不会自动删除其运行记录；周期任务删除时先分页收集全部运行并删除。
 - 延时一次性真实冒烟（2026-12-23）：任务 `ce4f09ae67be` 设置 `run_at=2026-12-23T06:38:00Z`，到点前状态 `scheduled` 且无运行记录；到点后生成运行 `oneoff-ecdface0cf19-20261223T063800` 并变为 `succeeded`，日志输出 `OK`；06:39 后复查仍只有 1 次运行；删除任务后查询返回 404。
-- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 77 项通过，包含延时一次性任务的创建、校验、状态刷新、取消、日志和删除。
+- 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 83 项通过，包含延时一次性任务的创建、校验、状态刷新、取消、调度清理、标签同步、日志和删除。
+- 标签与列表整理（2026-12-24）：顶层标签固定为 `agent-task` + `agent-once` / `agent-periodic`，不再写任务 id；用 `plugins/agent-gateway/bin/cyolo-agent-gateway-sync-dags` 同步了现有 5 个 DAG（6 个 Dagu 中已不存在的旧 DAG 自动跳过）；Dagu UI 按 `agent-once` 筛出 3 条一次性任务，按 `agent-periodic` 筛出 2 条周期任务。
+- 延时一次性终态清理：修复 `run_at` 已过期时重渲染被“必须晚于当前时间”拒绝的问题；真实任务 `b20c14d486f5` 完成后网关自动去掉其调度，`Active only` 隐藏，普通列表和标签筛选仍可查，运行历史与日志正常。
 
 ## 当前状态与待验证
 
