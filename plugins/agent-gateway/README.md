@@ -55,7 +55,7 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 ### 默认文件维护
 
-`workspace/` 保存通用默认文件：`AGENTS.md`、`README.md`、`bin/notify-webhook.sh`、`templates/report.html`。
+`workspace/` 保存通用默认文件：`AGENTS.md`、`README.md`、`templates/report.html`。默认文件不提供通知工具；任务需要通知时请自行实现，建议在 `AGENTS.md` 写清通知方式，配合自己的通知工具发送。
 在 `cyolo` 仓库运行 `plugins/agent-gateway/bin/cyolo-agent-gateway-install-workspace [目标目录]` 可以把它们安装到指定工作目录，默认目标是 `~/projects/agent-tasks`。
 
 - 首次安装创建缺失文件，并把文件 sha256 写进目标目录的 `.agent-gateway-workspace.json`。

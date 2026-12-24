@@ -5,7 +5,6 @@ Dagu 预约任务的工作目录。容器里 pi 的初始工作目录就是本�
 ## 目录约定
 
 ```
-bin/notify-webhook.sh   企微群机器人推送封装
 templates/              可复用的提示词和报告模板
 tasks/<slug>/           周期任务跨运行保留的文件：原始需求、经验文档、自进化脚本；只允许写本任务的这个目录
 runs/<时间>-<主题>/      一个任务一个目录
@@ -33,7 +32,7 @@ rm -rf runs/<时间>-<主题> tasks/<slug>
 
 ## 默认文件维护
 
-`AGENTS.md`、`README.md`、`bin/notify-webhook.sh` 和 `templates/report.html` 的默认版本由
+`AGENTS.md`、`README.md` 和 `templates/report.html` 的默认版本由
 `cyolo` 仓库的 `plugins/agent-gateway/workspace/` 维护。在 `cyolo` 仓库执行安装命令可更新：
 
 ```sh
@@ -52,41 +51,9 @@ plugins/agent-gateway/bin/cyolo-agent-gateway-install-workspace ~/projects/agent
 - 单文件，CSS 内联，不依赖外部字体、脚本或图片，离线打开也能完整显示。
 - 用 `frontend-design` 技能按内容设计；可参考 `templates/report.html` 的结构和样式。
 - 写清结论、关键变化、完整数据和说明边界；不放密钥、token 或生产查询结果。
-- 需要通知时可以用 `--file` 把报告作为群文件发出去，不用报告时只发摘要。
 
-## 推送
+## 通知
 
-任务需要通知时调用：
+默认文件不提供通知工具。需要通知时请自行实现，建议方式是在自己的 `AGENTS.md` 写清通知方式，配合自己的通知工具（例如本机 MCP 工具）发送。
 
-```sh
-bin/notify-webhook.sh "标题" "正文" [--file <报告文件>]
-printf '%s' "$body" | bin/notify-webhook.sh "标题" [--file <报告文件>]
-```
-
-脚本按企微群机器人 `markdown` 消息发送，标题自动加 `## ` 前缀，正文里不要重复写标题。
-带 `--file` 时先上传文件，再发 markdown 摘要，最后发群文件，一次只附一个文件。
-普通文件上限 20MB，文件名保持原文件名。
-正文用企微支持的 markdown 子集：
-
-- 小标题：`### 小标题`，`#` 后要有空格。
-- 加粗：`**重点**`。
-- 行内代码：`` `路径或命令` ``，不能跨行。
-- 引用：`> 说明文字`。
-- 字体颜色：`<font color="info">绿色</font>`、`comment` 灰色、`warning` 橙红色。
-- 链接：`[文字](https://example.com)`。
-
-表格、列表、代码块和图片不在 `markdown` 类型支持范围，用换行、加粗和引用排版。
-内容超过 4096 字节时脚本会截断，并追加引用标记。
-
-示例：
-
-```sh
-bin/notify-webhook.sh "laser-pilot 仓库新增未提交改动" '新增 **1** 条状态行，当前不干净仓库 <font color="warning">9</font> 个。
-
-**新增状态行**
-`wliotweb`：` M version.js`' \
-  --file runs/<时间>-repo-cleanliness/out/report.html
-```
-
-地址从环境变量读，先看 `DAGU_WEBHOOK_URL`，没有再用 `QY_WEBHOOK_URL`。
-值由宿主机 `~/.config/cyolo/env` 提供，只写静态赋值，不做变量引用。
+正文写清简短结论和报告路径，不放密钥、token 或生产查询结果。

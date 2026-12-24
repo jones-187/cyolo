@@ -49,15 +49,13 @@ class WorkspaceInstallTest(unittest.TestCase):
     def test_installs_defaults_and_records_manifest(self):
         result = self.run_installer(str(self.target))
         self.assertEqual(result.returncode, 0, result.stderr)
-        for rel in ["AGENTS.md", "README.md", "bin/notify-webhook.sh", "templates/report.html"]:
+        for rel in ["AGENTS.md", "README.md", "templates/report.html"]:
             installed = self.target / rel
             self.assertTrue(installed.is_file(), rel)
             self.assertEqual(installed.read_bytes(), (WORKSPACE_SRC / rel).read_bytes(), rel)
-        script_mode = stat.S_IMODE((self.target / "bin/notify-webhook.sh").stat().st_mode)
-        self.assertEqual(script_mode, 0o755)
         manifest = json.loads((self.target / MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema"], 1)
-        for rel in ["AGENTS.md", "README.md", "bin/notify-webhook.sh", "templates/report.html"]:
+        for rel in ["AGENTS.md", "README.md", "templates/report.html"]:
             self.assertEqual(manifest["files"][rel], sha256(WORKSPACE_SRC / rel))
 
     def test_existing_modified_file_is_preserved_on_first_install(self):
@@ -71,7 +69,7 @@ class WorkspaceInstallTest(unittest.TestCase):
         manifest = json.loads((self.target / MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertNotIn("AGENTS.md", manifest["files"])
         self.assertEqual(manifest["files"]["README.md"], sha256(WORKSPACE_SRC / "README.md"))
-        self.assertTrue((self.target / "bin/notify-webhook.sh").is_file())
+        self.assertTrue((self.target / "templates/report.html").is_file())
 
     def test_update_refreshes_unmodified_and_skips_modified_managed_files(self):
         plugin = self.copy_plugin()
@@ -83,20 +81,20 @@ class WorkspaceInstallTest(unittest.TestCase):
 
         (self.target / "AGENTS.md").write_text("# 本地修改\n", encoding="utf-8")
         (plugin / "workspace" / "AGENTS.md").write_text("# 上游新默认\n", encoding="utf-8")
-        new_script = "#!/usr/bin/env bash\necho new-notify\n"
-        (plugin / "workspace" / "bin/notify-webhook.sh").write_text(new_script, encoding="utf-8")
+        new_report = "<html>new-report</html>\n"
+        (plugin / "workspace" / "templates/report.html").write_text(new_report, encoding="utf-8")
         second = self.run_installer(str(self.target), script=script)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual((self.target / "AGENTS.md").read_text(encoding="utf-8"), "# 本地修改\n")
         self.assertEqual(
-            (self.target / "bin/notify-webhook.sh").read_text(encoding="utf-8"),
-            new_script,
+            (self.target / "templates/report.html").read_text(encoding="utf-8"),
+            new_report,
         )
         manifest_after = json.loads((self.target / MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertEqual(manifest_after["files"]["AGENTS.md"], old_agents_hash)
         self.assertEqual(
-            manifest_after["files"]["bin/notify-webhook.sh"],
-            sha256(plugin / "workspace" / "bin/notify-webhook.sh"),
+            manifest_after["files"]["templates/report.html"],
+            sha256(plugin / "workspace" / "templates/report.html"),
         )
 
     def test_force_overwrites_after_backup(self):
