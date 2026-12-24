@@ -12,11 +12,14 @@ ARG PI_VERSION
 # 基础镜像仍是 Docker Hub 的 node:24-bookworm，由 Docker 守护进程拉取；
 # 本机已有该镜像时不联网，换新机器时才需要拉一次。
 # wl-clipboard 提供 wl-paste，Pi 靠它从 WSLg 的 Wayland 剪贴板读 Windows 截图。
+# chromium 是无头截图 HTML 用的浏览器，容器里要加 --no-sandbox --disable-dev-shm-usage；
+# fonts-noto-cjk 提供中文字体，缺字体时页面里的中文会渲染成方块。
 RUN NO_PROXY="${NO_PROXY:+${NO_PROXY},}aliyun.com,npmmirror.com" \
     && export NO_PROXY no_proxy="$NO_PROXY" \
     && sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git openssh-client sshpass python3 python3-pip python3-venv sudo jq ripgrep wl-clipboard \
+    chromium fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
 RUN if getent group "${HOST_GID}" >/dev/null; then \

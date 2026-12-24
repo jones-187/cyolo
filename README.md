@@ -26,7 +26,9 @@ cyolo pi --allow-version-mismatch
 
 环境变量按名称自动传给本次 `docker exec`，不把值写入命令行或日志。身份、PATH、HOME、SHLVL、IPC、Pi 会话目录等运行时变量会过滤；多行值保持安全传递。宿主 Git 身份只通过项目配置生效，不修改全局 Git 或 SSH 配置。
 
-镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、redis、uv/uvx、Grafana MCP、wl-clipboard 和 sshpass；Grafana uv 缓存使用持久 Docker volume。构建期依赖全部走国内源：apt 用阿里云、npm 用 npmmirror、pip 和 uv 用阿里云 PyPI 镜像。宿主传入的代理照常生效，代理按域名分流；国内域名同时写进构建期 `NO_PROXY` 直连，代理不可达时也能构建完整镜像。基础镜像仍是 Docker Hub 的 `node:24-bookworm`，本机已有时不联网，换新机器时才需要拉一次，这一步可以走代理。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
+镜像构建时准备 Node 24、宿主准确 Pi 版本、PyYAML、sqlglot、PyMySQL、redis、uv/uvx、Grafana MCP、wl-clipboard、sshpass、chromium 和 fonts-noto-cjk；Grafana uv 缓存使用持久 Docker volume。构建期依赖全部走国内源：apt 用阿里云、npm 用 npmmirror、pip 和 uv 用阿里云 PyPI 镜像。宿主传入的代理照常生效，代理按域名分流；国内域名同时写进构建期 `NO_PROXY` 直连，代理不可达时也能构建完整镜像。基础镜像仍是 Docker Hub 的 `node:24-bookworm`，本机已有时不联网，换新机器时才需要拉一次，这一步可以走代理。当前五个 MCP 配置保持现状，不新增 MCP。测试和验证不执行生产 SQL。
+
+容器里可以直接截图 HTML：`HOME=/tmp chromium --headless --no-sandbox --disable-dev-shm-usage --user-data-dir=/tmp/chrome-prof --screenshot=/tmp/a.png --window-size=1280,800 file:///tmp/a.html`。`HOME=/tmp` 和 `--user-data-dir` 避开容器里默认配置目录不可写；生成的文件 Pi 能直接读取；中文字体由 `fonts-noto-cjk` 提供。
 
 挂载关系如下：
 
