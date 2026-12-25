@@ -3,7 +3,7 @@
 # 1. 先转发全局钩子，继续检查本机路径等通用规则。
 # 2. 扫描暂存文件名和新增行，拦截敏感 key、token、私钥和疑似密钥赋值。
 # 命中时只输出文件、行号和类别，不打印具体值。
-# 3. 执行 bin/cyolo 语法检查和核心、插件全部测试。
+# 3. 执行 bin/cyolo 和 POSIX shell 脚本检查，并运行核心、插件全部测试。
 # 跳过密钥扫描：SKIP_SECRET_CHECK=1 git commit ...；跳过语法和测试：SKIP_TEST_CHECK=1 git commit ...；全部跳过：git commit --no-verify
 
 global="${HOME}/.githooks/pre-commit"
@@ -19,9 +19,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+# 占位词按词边界匹配，避免把 attestation 这类真实值误判成占位值。
 PLACEHOLDER_RE = re.compile(
-    r'(?i)(?:fake|example|placeholder|dummy|test|sample|change[_-]?me|'
-    r'redact|your[_-]|replace|\$\{?[A-Za-z_]|<[^>]+>|^\*+$|^x{4,}$)'
+    r'(?i)(?:'
+    r'(?:^|[^A-Za-z])(?:fake|example|placeholder|dummy|test|sample|'
+    r'change[_-]?me|redact|your|replace)(?![A-Za-z])'
+    r'|\$\{?[A-Za-z_]|<[^>]+>|^\*+$|^x{4,}$'
+    r')'
 )
 
 PATTERNS = [
@@ -203,6 +207,22 @@ if ! bash -n bin/cyolo; then
     printf '✗ bin/cyolo 语法检查失败，已拒绝提交。\n' >&2
     exit 1
 fi
+
+mapfile -d '' changed_files < <(git diff --cached --name-only -z --diff-filter=ACM)
+for path in "${changed_files[@]}"; do
+    [[ $path == *.sh ]] || continue
+    first_line=$(head -n 1 -- "$path" 2>/dev/null || true)
+    if [[ $path == plugins/*/deploy/*.sh || $first_line == '#!/bin/sh' || $first_line == '#!/usr/bin/env sh' ]]; then
+        if ! sh -n "$path"; then
+            printf '✗ shell 脚本 POSIX 语法检查失败：%s，已拒绝提交。\n' "$path" >&2
+            exit 1
+        fi
+        if grep -Eq '^[[:space:]]*[^#].*pipefail' "$path"; then
+            printf '✗ POSIX shell 脚本不能使用 pipefail：%s，已拒绝提交。\n' "$path" >&2
+            exit 1
+        fi
+    fi
+done
 
 for tests_dir in tests plugins/agent-gateway/tests plugins/local-mcp/tests; do
     if ! test_output=$(python3 -m unittest discover -s "$tests_dir" 2>&1); then
