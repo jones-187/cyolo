@@ -39,6 +39,14 @@
 
 ## 安装（可选）
 
+在宿主机的仓库目录里执行下面的脚本，它会检查 3006 端口、写入并启动 systemd 服务、做一次 `ping` 检查：
+
+```sh
+sudo sh plugins/local-mcp/deploy/install-host-service.sh
+```
+
+也可以按下面步骤手动安装。
+
 1. 确认宿主机（WSL2 的 Linux 侧）3006 端口空闲：
 
    ```sh
