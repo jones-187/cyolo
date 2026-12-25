@@ -411,6 +411,26 @@ class CyoloCliTests(unittest.TestCase):
             self.assertIn("用法：cyolo clean", result.stdout)
             self.assertEqual(calls, [])
 
+    def test_clean_messages_do_not_expose_signal_names(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
+        cases = [
+            (("clean", "--help"), None, False),
+            (("clean",), {"clean_list": listing}, True),
+            (("clean",), {"clean_list": listing, "clean_report": "kill\t111\n"}, True),
+            (("clean",), {"clean_list": listing, "clean_report": "stuck\t111\n"}, True),
+        ]
+        for args, state, confirmed in cases:
+            with self.subTest(args=args, state=state):
+                if confirmed:
+                    result, _ = self.run_cli(
+                        tempfile.gettempdir(), *args, state=state, stdin_text="yes\n", tty=True
+                    )
+                else:
+                    result, _ = self.run_cli(tempfile.gettempdir(), *args, state=state)
+                output = result.stdout + result.stderr
+                self.assertNotIn("SIGTERM", output)
+                self.assertNotIn("SIGKILL", output)
+
     def test_pi_help_still_passes_to_pi(self):
         result, calls = self.run_cli(tempfile.gettempdir(), "pi", "--help")
         self.assertEqual(result.returncode, 0, result.stderr)
