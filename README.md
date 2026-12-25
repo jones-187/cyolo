@@ -43,7 +43,7 @@ cyolo pi --allow-version-mismatch
 | cyolo 项目根目录 | 相同绝对路径 | 读写 |
 | `$HOME/.pi`、`$HOME/.codex`、`$HOME/.m2` | 相同绝对路径 | 读写 |
 | `$HOME/.agents` | 相同绝对路径 | 读写 |
-| OpenCode 配置、itl-api 通道配置 | 相同绝对路径 | 只读 |
+| OpenCode 配置 | 相同绝对路径 | 只读 |
 | 宿主 `.agents/skills/modsearch` 软链解析出的包目录、`$HOME/.modsearch` | 相同绝对路径 | 只读 |
 | `$HOME/.ssh`、`$HOME/.gitconfig`、`$HOME/.githooks` | 相同绝对路径 | 只读 |
 | `$HOME/.sdkman`、`/opt/java`、`/opt/maven` | 相同绝对路径；`/opt` 下是宿主 sdkman 的 current 版本 | 只读 |
