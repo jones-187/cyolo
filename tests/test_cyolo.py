@@ -43,13 +43,20 @@ if argv[:3] == ["container", "ls", "-a"]:
     raise SystemExit(0)
 if argv[:1] == ["start"]: raise SystemExit(state.get("start_status", 0))
 if argv[:1] == ["exec"]:
-    if "/bin/sh" in argv:
-        raise SystemExit(state.get("kill_status", 0))
     if state.get("exec_status", 0): raise SystemExit(state["exec_status"])
     if "pi" in argv and "--version" in argv: print("pi " + state.get("container_version", "0.99.1"))
     elif "python3" in argv and "-" in argv and argv[argv.index("--user") + 1] != "root":
-        if state.get("clean_list_status", 0): raise SystemExit(state["clean_list_status"])
-        sys.stdout.write(state.get("clean_list", ""))
+        specs = argv[argv.index("-") + 1:]
+        if not specs:
+            if state.get("clean_list_status", 0): raise SystemExit(state["clean_list_status"])
+            sys.stdout.write(state.get("clean_list", ""))
+        else:
+            if state.get("kill_status", 0): raise SystemExit(state["kill_status"])
+            if "clean_report" in state:
+                sys.stdout.write(state["clean_report"])
+            else:
+                for spec in specs:
+                    sys.stdout.write(f"term\t{spec.split(':')[0]}\n")
     elif "python3" in argv and "-" in argv:
         if state.get("process_check_status", 0): raise SystemExit(state["process_check_status"])
         checks = state.get("process_checks", [])
@@ -313,29 +320,75 @@ class CyoloCliTests(unittest.TestCase):
         self.assertNotIn("#clients=", result.stdout)
         # 清理完必须返回，不能再落到 exec pi 的分支。
         self.assertFalse(any(c[:1] == ["exec"] and "-it" in c for c in calls))
-        kill = next(c for c in calls if c[:1] == ["exec"] and "/bin/sh" in c)
-        self.assertEqual(kill[kill.index("-c") + 1], 'kill -TERM "$@"')
-        self.assertEqual(kill[-2:], ["111", "222"])
+        kill = next(c for c in calls if c[:1] == ["exec"] and "python3" in c and c[-1] != "-")
+        self.assertEqual(kill[kill.index("-") + 1:], ["111:1000000000", "222:1000000100"])
+        self.assertIn("已发送 SIGTERM：111 222", result.stdout)
+        self.assertIn("全部目标 Pi 进程已终止", result.stdout)
+
+    def test_clean_escalates_to_sigkill_when_process_ignores_sigterm(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n222\t2026-10-29 01:44\t5 天\t465\t1000000100\n"
+        result, _ = self.run_cli(
+            tempfile.gettempdir(), "clean",
+            state={"clean_list": listing, "clean_report": "term\t111\nkill\t222\n"},
+            stdin_text="yes\n", tty=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("已发送 SIGTERM：111", result.stdout)
+        self.assertIn("已发送 SIGKILL：222", result.stdout)
+        self.assertIn("全部目标 Pi 进程已终止", result.stdout)
+
+    def test_clean_reports_gone_process_as_already_exited(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
+        result, _ = self.run_cli(
+            tempfile.gettempdir(), "clean",
+            state={"clean_list": listing, "clean_report": "gone\t111\n"},
+            stdin_text="yes\n", tty=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("处理前已退出：111", result.stdout)
+        self.assertIn("全部目标 Pi 进程已终止", result.stdout)
+        self.assertNotIn("已发送 SIGTERM", result.stdout)
+
+    def test_clean_fails_when_process_survives_sigkill(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
+        result, _ = self.run_cli(
+            tempfile.gettempdir(), "clean",
+            state={"clean_list": listing, "clean_report": "term\t111\nstuck\t111\n"},
+            stdin_text="yes\n", tty=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("发送 SIGKILL 后仍未退出：111", result.stderr)
+        self.assertIn("部分 Pi 进程未能终止", result.stderr)
+
+    def test_clean_reports_signal_failure(self):
+        listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
+        result, _ = self.run_cli(
+            tempfile.gettempdir(), "clean",
+            state={"clean_list": listing, "kill_status": 1},
+            stdin_text="yes\n", tty=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("发送终止信号失败", result.stderr)
 
     def test_clean_cancel_kills_nothing(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
         result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": listing}, stdin_text="no\n", tty=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("已取消", result.stdout)
-        self.assertFalse(any("/bin/sh" in c for c in calls))
+        self.assertFalse(any("python3" in c and c[-1] != "-" for c in calls))
 
     def test_clean_without_processes_skips_confirmation(self):
         result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": ""})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("没有 Pi 进程", result.stdout)
-        self.assertFalse(any("/bin/sh" in c for c in calls))
+        self.assertFalse(any("python3" in c and c[-1] != "-" for c in calls))
 
     def test_clean_refuses_without_terminal(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
         result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": listing})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("不是终端", result.stderr)
-        self.assertFalse(any("/bin/sh" in c for c in calls))
+        self.assertFalse(any("python3" in c and c[-1] != "-" for c in calls))
 
     def test_help_works_without_docker_or_mapped_directory(self):
         with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
@@ -382,7 +435,7 @@ class CyoloCliTests(unittest.TestCase):
         result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list_status": 3})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("无法读取容器内进程列表", result.stderr)
-        self.assertFalse(any("/bin/sh" in c for c in calls))
+        self.assertFalse(any("python3" in c and c[-1] != "-" for c in calls))
 
     def test_deprecated_entries_warn_and_use_old_compose(self):
         for name in ("cc", "cx"):

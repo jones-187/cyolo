@@ -36,7 +36,8 @@ EOF
 clean_usage() {
     cat <<'EOF'
 用法：cyolo clean
-列出容器内 Pi 进程及终端状态，输入 yes 后向全部进程发送 SIGTERM。
+列出容器内 Pi 进程及终端状态，输入 yes 后终止全部进程：先发送 SIGTERM，
+等待约 5 秒仍未退出则发送 SIGKILL。
 不接受其他参数。
 EOF
 }
@@ -65,8 +66,9 @@ legacy() {
 }
 
 clean_sessions() {
-    local output annotated state row pid started elapsed rss terminal clients answer
-    local -a lines pids
+    local output annotated state row pid started elapsed rss epoch terminal clients answer outcome report rpid
+    local -a lines specs gone termed forced stuck
+    gone=() termed=() forced=() stuck=()
     if [[ ${1:-} == --help ]]; then
         clean_usage
         exit 0
@@ -100,8 +102,8 @@ clean_sessions() {
     printf '容器 %s 内 %d 个 Pi 进程；宿主侧 docker exec 客户端 %s 个：\n\n' \
         "$CONTAINER" "${#lines[@]}" "$clients"
     for row in "${lines[@]}"; do
-        IFS=$'\t' read -r pid started elapsed rss _ terminal <<< "$row"
-        pids+=("$pid")
+        IFS=$'\t' read -r pid started elapsed rss epoch terminal <<< "$row"
+        specs+=("$pid:$epoch")
         printf '  PID %-7s 启动 %s  存活 %s  内存 %s MB  终端 %s\n' \
             "$pid" "$started" "$elapsed" "$rss" "$terminal"
     done
@@ -115,11 +117,36 @@ clean_sessions() {
         printf '已取消，没有终止任何进程。\n'
         exit 1
     fi
-    if ! docker exec --user "$HOST_USER" "$CONTAINER" /bin/sh -c 'kill -TERM "$@"' sh "${pids[@]}"; then
-        die '发送 SIGTERM 失败，请检查容器状态。'
+    printf '正在终止 %d 个 Pi 进程：先发送 SIGTERM，超时仍未退出则发送 SIGKILL……\n' "${#specs[@]}"
+    if ! report=$(docker exec -i --user "$HOST_USER" "$CONTAINER" python3 - "${specs[@]}" \
+        < "$SCRIPT_DIR/scripts/clean_pi_processes.py"); then
+        die '发送终止信号失败，请检查容器状态。'
     fi
-    printf '已向 %d 个进程发送 SIGTERM：%s\n' "${#pids[@]}" "${pids[*]}"
-    printf 'Pi 收到 SIGTERM 会自行退出。稍等几秒后再执行 cyolo clean 复核。\n'
+    [[ -n $report ]] || die '终止进程返回空结果，请检查容器状态。'
+    while IFS=$'\t' read -r outcome rpid; do
+        [[ -n $outcome ]] || continue
+        case $outcome in
+            gone) gone+=("$rpid") ;;
+            term) termed+=("$rpid") ;;
+            kill) forced+=("$rpid") ;;
+            stuck) stuck+=("$rpid") ;;
+            *) die "终止进程返回异常结果：$outcome" ;;
+        esac
+    done <<< "$report"
+    if ((${#gone[@]})); then
+        printf '处理前已退出：%s\n' "${gone[*]}"
+    fi
+    if ((${#termed[@]})); then
+        printf '已发送 SIGTERM：%s\n' "${termed[*]}"
+    fi
+    if ((${#forced[@]})); then
+        printf '等待超时仍未退出，已发送 SIGKILL：%s\n' "${forced[*]}"
+    fi
+    if ((${#stuck[@]})); then
+        printf '发送 SIGKILL 后仍未退出：%s\n' "${stuck[*]}" >&2
+        die '部分 Pi 进程未能终止，请检查容器状态。'
+    fi
+    printf '全部目标 Pi 进程已终止。\n'
 }
 
 case ${1:-} in

@@ -33,6 +33,12 @@
 
 命令不自动选择对象，只把判断依据列出来，杀不杀由人确认。
 
+### 0.3 2026-12-25 跟进：SIGTERM 超时后改发 SIGKILL
+
+实测残留进程收到 SIGTERM 后不一定退出：容器内两个残留进程，10154 收到后退出，75310 连续收到两次仍存活。当时 75310 处于睡眠状态（11 个线程都空闲、没有 socket，stdin/stdout 指向原 pty 从端），`/proc/75310/status` 显示它注册了 SIGTERM 处理，说明它收到了信号但没有在有限时间内走完关闭流程。
+
+所以「Pi 收到 SIGTERM 会自行退出」不成立，`cyolo clean` 在确认后改为由容器内 `scripts/clean_pi_processes.py` 执行：先发 SIGTERM，最多等约 5 秒，仍未退出就对剩余进程发 SIGKILL；发送前按启动时间核对 PID，避免 PID 复用误杀。输出会分别说明哪些进程已退出、哪些发了 SIGTERM、哪些改发了 SIGKILL；SIGKILL 后仍未退出的，命令以失败退出。
+
 ### 0.2 “终端”列是怎么算出来的
 
 判据只有一条：宿主上还有没有对应的 `docker exec ... pi_yolo_env pi` 客户端进程。有就是活会话，没有就是残留。
@@ -77,7 +83,7 @@
 
 内核只在第 4 环那对 pty 的主端关闭时，才给前台进程发 SIGHUP。主端由第 3 环持有，所以信号永远不发。
 
-`pi` 本身的处理是正确的：`dist/modes/interactive/interactive-mode.js:3581` 注册 SIGHUP/SIGTERM，收到后走优雅退出，并在 `:3502` 调用 `exit(0)`。问题是没人给它发信号。
+`pi` 本身注册了 SIGHUP/SIGTERM 并走优雅退出：`dist/modes/interactive/interactive-mode.js` 里注册信号并调用 `exit(0)`。问题是没人给它发信号；另外 2026-12-25 发现发了 SIGTERM 也不保证能走完关闭流程，见 0.3。
 
 结论：`docker exec` 不把客户端连接与容器内进程的生命周期绑定。这不是配置错误，是它的既定行为。
 
