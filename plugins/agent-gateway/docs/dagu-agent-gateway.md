@@ -125,7 +125,7 @@
 
 - `AGENTS.md` 已写入窄例外：只允许可选插件 `agent-gateway` 用无头 `pi -p --no-session`，cwd 限 `$HOME/projects` 和 `/tmp`。
 - `cyolo pi --build` 发现容器里有任何 `pi` 进程都会拒绝，包括网关任务。
-- `cyolo clean` 会终止全部 `pi` 进程（先发 SIGTERM，超时未退出再发 SIGKILL），包括网关任务。
+- `cyolo clean` 会结束全部 `pi` 进程（先发 SIGTERM，超时未退出再发 SIGKILL），包括网关任务。
 - 互斥没有在 `bin/cyolo` 里加检查，只做文档和 Skill 提示；`bin/cyolo` 只改为共用环境变量逻辑并加载可选插件钩子。执行前先看 `/v1/tasks` 中各任务的 `run_status` 是否 `running`；周期任务的 `state` 始终是 `scheduled`。
 - 网关的无头调用绕过 `bin/cyolo` 的版本检查。宿主 Pi 升级后要及时重建容器。
 

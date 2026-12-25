@@ -66,7 +66,7 @@ legacy() {
 }
 
 clean_sessions() {
-    local output annotated state row pid started elapsed rss epoch terminal clients answer outcome report rpid
+    local output annotated state row pid started elapsed rss epoch terminal clients answer outcome report rpid candidate
     local -a lines specs gone termed forced stuck
     gone=() termed=() forced=() stuck=()
     if [[ ${1:-} == --help ]]; then
@@ -107,7 +107,10 @@ clean_sessions() {
         printf '  PID %-7s 启动 %s  存活 %s  内存 %s MB  终端 %s\n' \
             "$pid" "$started" "$elapsed" "$rss" "$terminal"
     done
-    printf '\n终端列：连着 = 终端还开着；已断 = 终端已经关了，是残留；多个 = 有多个终端对应，无法确定。\n'
+    printf '\n终端列：\n'
+    printf '  连着 = 终端还开着\n'
+    printf '  已断 = 终端已经关了，是残留\n'
+    printf '  多个 = 有多个终端对应，无法确定\n'
     printf '确认后会结束上面所有进程。正在执行的 Pi 任务会被打断，未保存的回复会丢失。\n\n'
     [[ -t 0 ]] || die '当前不是交互式终端，请到终端里执行 cyolo clean。'
     printf '确认清理请输入 yes，其他输入会取消：'
@@ -117,7 +120,7 @@ clean_sessions() {
         printf '已取消，没有结束任何进程。\n'
         exit 1
     fi
-    printf '正在结束 %d 个 Pi 进程（最多约 5 秒）……\n' "${#specs[@]}"
+    printf '正在结束 %d 个 Pi 进程（最多约 7 秒）……\n' "${#specs[@]}"
     if ! report=$(docker exec -i --user "$HOST_USER" "$CONTAINER" python3 - "${specs[@]}" \
         < "$SCRIPT_DIR/scripts/clean_pi_processes.py"); then
         die '无法结束容器里的 Pi 进程，请检查容器状态。'
@@ -140,6 +143,9 @@ clean_sessions() {
         printf 'PID %s 已退出。\n' "$rpid"
     done
     for rpid in "${forced[@]}"; do
+        for candidate in "${stuck[@]}"; do
+            [[ $candidate == "$rpid" ]] && continue 2
+        done
         printf 'PID %s 没有响应，已强制结束。\n' "$rpid"
     done
     for rpid in "${stuck[@]}"; do

@@ -22,7 +22,7 @@ cyolo pi --allow-version-mismatch
 
 `--` 后的参数原样传给 Pi。`--build` 会在构建前检查容器内是否还有 Pi 进程；发现进程或检查失败都会拒绝构建，避免打断任务。普通启动不会自动构建，也不会因 Compose 配置变化替换正在运行的容器。
 
-容器内出现关掉终端后留下的 Pi 残留时，用 `cyolo clean` 查看和清理；`cyolo clean --help` 显示它自己的用法。它列出每个进程的 PID、启动时间、存活时长、内存，以及一列「终端」：`连着` 表示宿主上还有对应的终端，`已断` 表示终端已经关了，是残留。看清楚后要输入 `yes` 确认，它才会结束全部进程：先等进程自行退出，约 5 秒后仍未退出就强制结束。正在执行任务的会话也会一起结束。
+关掉终端后留下的 Pi 残留会留在容器里。用 `cyolo clean` 查看和清理；`cyolo clean --help` 显示它自己的用法。它列出每个进程的 PID、启动时间、存活时长和内存。终端状态单独一列。`连着` 表示宿主上还有对应的终端。`已断` 表示终端已经关了，是残留。`多个` 表示有多个终端对应，无法确定。看清楚后输入 `yes` 确认。确认后才会结束全部进程。先让进程自行退出，约 5 秒后仍未退出就强制结束。正在执行任务的会话也会一起结束。
 
 关闭终端窗口不会结束容器里的 Pi 进程，它会一直存活并占内存，也会让 `--build` 持续被拒。退出时请在 Pi 里按 Ctrl+D 或输入 `/exit`。相关事实、本期决定和备选方案见 `docs/orphan-pi-sessions.md`。
 
@@ -122,7 +122,7 @@ modsearch 使用宿主已有包和配置。构建或首次创建容器时，入�
 git config --local core.hooksPath .githooks
 ```
 
-本仓库的 `.githooks/pre-commit` 会先调用全局钩子检查本机路径，再扫描暂存改动里的敏感信息：私钥、常见 token、疑似密钥赋值和敏感文件。命中时只打印文件、行号和类别，不打印具体值。扫描通过后执行 `bash -n bin/cyolo` 和全部测试，未通过则拒绝提交。
+本仓库的 `.githooks/pre-commit` 会先调用全局钩子检查本机路径，再扫描暂存改动里的敏感信息：私钥、常见 token、疑似密钥赋值和敏感文件。命中时只打印文件、行号和类别，不打印具体值。扫描通过后执行 `bash -n bin/cyolo` 和全部测试（核心和插件），未通过则拒绝提交。
 
 Git 不会在 clone 时自动启用仓库钩子，每个新 clone 需要执行一次上面的命令。
 
@@ -132,6 +132,7 @@ Git 不会在 clone 时自动启用仓库钩子，每个新 clone 需要执行�
 
 ```sh
 python3 -m unittest discover -s tests
+python3 -m unittest discover -s plugins/agent-gateway/tests
 bash -n bin/cyolo
 ```
 

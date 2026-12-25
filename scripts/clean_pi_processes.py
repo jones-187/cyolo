@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""终止容器内的 Pi 进程：先 SIGTERM，超时仍未退出再 SIGKILL。
+"""结束容器内的 Pi 进程：先 SIGTERM，超时仍未退出再 SIGKILL。
 
 由 cyolo clean 经标准输入送进容器执行，参数是制表符无关的“PID:起始时间戳”。
 发送信号前按启动时间核对 PID，起始时间对不上（已退出或被复用）就不发信号。
@@ -45,6 +45,16 @@ def still_target(pid, started):
     return current is not None and abs(current - started) <= START_TOLERANCE_SECONDS
 
 
+def survivors(pending, timeout):
+    """返回等待 timeout 秒后仍未退出的目标。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        pending = [(pid, started) for pid, started in pending if still_target(pid, started)]
+        if not pending or time.monotonic() >= deadline:
+            return pending
+        time.sleep(POLL_SECONDS)
+
+
 def parse_targets(arguments):
     targets = []
     for argument in arguments:
@@ -72,12 +82,7 @@ def main():
         termed.append(pid)
         pending.append((pid, started))
 
-    deadline = time.monotonic() + GRACE_SECONDS
-    while True:
-        pending = [(pid, started) for pid, started in pending if still_target(pid, started)]
-        if not pending or time.monotonic() >= deadline:
-            break
-        time.sleep(POLL_SECONDS)
+    pending = survivors(pending, GRACE_SECONDS)
 
     forced = []
     for pid, started in pending:
@@ -87,17 +92,11 @@ def main():
         except ProcessLookupError:
             pass
 
-    stuck = []
-    if forced:
-        deadline = time.monotonic() + KILL_WAIT_SECONDS
-        while True:
-            stuck = [pid for pid, started in pending if still_target(pid, started)]
-            if not stuck or time.monotonic() >= deadline:
-                break
-            time.sleep(POLL_SECONDS)
-
+    still_running = survivors(pending, KILL_WAIT_SECONDS) if forced else []
+    stuck = {pid for pid, _ in still_running}
     exited = [pid for pid in termed if pid not in forced and pid not in stuck]
-    for outcome, pids in (("gone", gone), ("term", exited), ("kill", forced), ("stuck", stuck)):
+    killed = [pid for pid in forced if pid not in stuck]
+    for outcome, pids in (("gone", gone), ("term", exited), ("kill", killed), ("stuck", [pid for pid, _ in still_running])):
         for pid in pids:
             print(f"{outcome}\t{pid}")
 

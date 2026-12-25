@@ -3,7 +3,7 @@
 # 1. 先转发全局钩子，继续检查本机路径等通用规则。
 # 2. 扫描暂存文件名和新增行，拦截敏感 key、token、私钥和疑似密钥赋值。
 # 命中时只输出文件、行号和类别，不打印具体值。
-# 3. 执行 bin/cyolo 语法检查和全部测试。
+# 3. 执行 bin/cyolo 语法检查和核心、插件全部测试。
 # 跳过密钥扫描：SKIP_SECRET_CHECK=1 git commit ...；跳过语法和测试：SKIP_TEST_CHECK=1 git commit ...；全部跳过：git commit --no-verify
 
 global="${HOME}/.githooks/pre-commit"
@@ -204,8 +204,10 @@ if ! bash -n bin/cyolo; then
     exit 1
 fi
 
-if ! test_output=$(python3 -m unittest discover -s tests 2>&1); then
-    printf '%s\n' "$test_output" >&2
-    printf '✗ 测试未通过，已拒绝提交。确需跳过：SKIP_TEST_CHECK=1 git commit ...\n' >&2
-    exit 1
-fi
+for tests_dir in tests plugins/agent-gateway/tests; do
+    if ! test_output=$(python3 -m unittest discover -s "$tests_dir" 2>&1); then
+        printf '%s\n' "$test_output" >&2
+        printf '✗ 测试未通过（%s），已拒绝提交。确需跳过：SKIP_TEST_CHECK=1 git commit ...\n' "$tests_dir" >&2
+        exit 1
+    fi
+done

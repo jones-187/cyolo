@@ -354,12 +354,13 @@ class CyoloCliTests(unittest.TestCase):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
         result, _ = self.run_cli(
             tempfile.gettempdir(), "clean",
-            state={"clean_list": listing, "clean_report": "stuck\t111\n"},
+            state={"clean_list": listing, "clean_report": "kill\t111\nstuck\t111\n"},
             stdin_text="yes\n", tty=True,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("PID 111 强制结束后仍未退出。", result.stderr)
         self.assertIn("部分 Pi 进程没能结束", result.stderr)
+        self.assertNotIn("PID 111 没有响应，已强制结束。", result.stdout)
 
     def test_clean_reports_signal_failure(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
@@ -416,8 +417,9 @@ class CyoloCliTests(unittest.TestCase):
         cases = [
             (("clean", "--help"), None, False),
             (("clean",), {"clean_list": listing}, True),
+            (("clean",), {"clean_list": listing, "clean_report": "gone\t111\n"}, True),
             (("clean",), {"clean_list": listing, "clean_report": "kill\t111\n"}, True),
-            (("clean",), {"clean_list": listing, "clean_report": "stuck\t111\n"}, True),
+            (("clean",), {"clean_list": listing, "clean_report": "kill\t111\nstuck\t111\n"}, True),
         ]
         for args, state, confirmed in cases:
             with self.subTest(args=args, state=state):
