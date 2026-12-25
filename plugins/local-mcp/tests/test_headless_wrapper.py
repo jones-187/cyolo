@@ -112,6 +112,24 @@ class HeadlessWrapperTests(unittest.TestCase):
         self.assertNotIn("--tools", after_container)
         self.assertNotIn(str(EXTENSION), args)
 
+    def test_summarize_runs_pi_without_tools_or_context(self):
+        result = self.run_wrapper(
+            ["--workdir", str(self.workdir), "--mode", "summarize", "--timeout", "110"],
+            stdin_text="历史会话内容\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.read_args()
+        container_index = args.index("pi_yolo_env")
+        after_container = args[container_index + 1 :]
+        self.assertIn("--no-session", after_container)
+        self.assertIn("--no-mcp", after_container)
+        self.assertIn("--no-extensions", after_container)
+        self.assertIn("--no-tools", after_container)
+        self.assertIn("--no-skills", after_container)
+        self.assertIn("--no-context-files", after_container)
+        self.assertNotIn("-e", after_container)
+        self.assertEqual(self.stdin_file.read_text(encoding="utf-8"), "历史会话内容\n")
+
     def test_rejects_workdir_outside_allowed_roots(self):
         result = self.run_wrapper(
             ["--workdir", "/etc", "--mode", "investigate"],
@@ -131,7 +149,7 @@ class HeadlessWrapperTests(unittest.TestCase):
             stdin_text="x",
         )
         self.assertNotEqual(bad_mode.returncode, 0)
-        self.assertIn("--mode 只能是 investigate 或 implement", bad_mode.stderr)
+        self.assertIn("--mode 只能是 investigate、implement 或 summarize", bad_mode.stderr)
 
     def test_rejects_nonexistent_workdir(self):
         result = self.run_wrapper(

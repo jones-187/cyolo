@@ -27,6 +27,10 @@ def pem_footer(kind="PRIVATE KEY"):
     return "-----END " + kind + "-----"
 
 
+def json_assign(key, value):
+    return "{" + '"' + key + '"' + ": " + '"' + value + '"' + "}"
+
+
 class RedactionTests(unittest.TestCase):
     def assert_redacted(self, text, secrets, expected_markers=()):
         result, count = redact_text(text)
@@ -138,6 +142,7 @@ class RedactionTests(unittest.TestCase):
             "API_KEY=your_api_key_here",
             "token = 'test-only-value'",
             "fake_secret = ${API_KEY}",
+            "password: example-password",
             "xoxb-example-token-123456",
             "sk-example000000000000000000",
             pem_header() + "\nexample\n" + pem_footer(),
@@ -152,6 +157,32 @@ class RedactionTests(unittest.TestCase):
         self.assertTrue(is_placeholder("<value>"))
         self.assertTrue(is_placeholder("REPLACE_ME"))
         self.assertFalse(is_placeholder("ghp_" + "RealTokenValue1234567890"))
+        self.assertTrue(is_placeholder("test-only-value"))
+        self.assertTrue(is_placeholder("sk-example000000000000000000"))
+        self.assertFalse(is_placeholder("attestation-signing-key"))
+        self.assertFalse(is_placeholder("latest-prod-token-123"))
+
+    def test_json_and_yaml_assignments_redacted(self):
+        secret = "real" + "-secret-value"
+        text = (
+            json_assign("api_key", secret)
+            + "\n"
+            + "token" + ": " + secret + " # keep comment"
+            + "\n"
+        )
+        result, count = redact_text(text)
+        self.assertEqual(count, 2)
+        self.assertNotIn(secret, result)
+        self.assertIn(json_assign("api_key", "[已脱敏:secret_assignment]"), result)
+        self.assertIn("token: [已脱敏:secret_assignment] # keep comment", result)
+
+    def test_non_placeholder_word_containing_test_is_redacted(self):
+        secret = "attestation" + "-signing-key-9f8e7d"
+        text = assign("secret", secret)
+        result, count = redact_text(text)
+        self.assertEqual(count, 1)
+        self.assertNotIn(secret, result)
+        self.assertIn(assign("secret", "[已脱敏:secret_assignment]"), result)
 
     def test_line_numbers_and_context_kept(self):
         secret = "real" + "-secret-value-123"

@@ -2,8 +2,9 @@
 """cyolo local MCP Server（Streamable HTTP）。
 
 给 MCP SuperAssistant G 提供四个受控工具：investigate、implement、get_diff、read_session。
-服务跑在宿主；前三个通过 docker exec 进 pi_yolo_env 执行无头 Pi 或 git，
-read_session 只按精确 ID 读取历史 Pi 会话摘要。
+服务跑在宿主；investigate、implement 通过 docker exec 进 pi_yolo_env 执行无头 Pi，
+get_diff 在宿主执行只读 git，read_session 只按精确 ID 读取历史 Pi 会话摘要，
+并可选调用一次无头 Pi 生成会话总结。
 """
 
 from __future__ import annotations
@@ -45,13 +46,14 @@ CAPTURE_LIMIT = 200_000
 CONTAINER_NAME = "pi_yolo_env"
 MAX_SESSION_BYTES = 50 * 1024 * 1024
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
-MAX_USER_MESSAGES = 8
-MAX_USER_CHARS = 600
-MAX_ASSISTANT_MESSAGES = 3
-MAX_ASSISTANT_CHARS = 1000
+MAX_USER_MESSAGES = 20
+MAX_USER_CHARS = 350
+MAX_ASSISTANT_MESSAGES = 5
+MAX_ASSISTANT_CHARS = 600
+MAX_SUMMARY_CHARS = 1200
+MAX_DIGEST_CHARS = 24000
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-REPO_ROOT = Path(__file__).resolve().parents[3]
 HEADLESS_SCRIPT = PLUGIN_DIR / "bin" / "cyolo-local-mcp-headless-pi.sh"
 
 CORS_ALLOW_HEADERS = (
@@ -233,16 +235,31 @@ def has_tool_call(content) -> bool:
     )
 
 
-def build_session_summary(path: Path, session_id: str) -> str:
+class SessionMismatchError(Exception):
+    pass
+
+
+def parse_session_file(
+    path: Path,
+    session_id: str,
+    *,
+    deadline: float | None = None,
+    include_summary: bool = False,
+) -> dict:
     meta = {}
     user_count = 0
     conclusion_count = 0
     skipped_lines = 0
+    timed_out = False
     recent_users = deque(maxlen=MAX_USER_MESSAGES)
     recent_conclusions = deque(maxlen=MAX_ASSISTANT_MESSAGES)
+    digest_parts = []
 
     with path.open(encoding="utf-8", errors="replace") as stream:
-        for raw_line in stream:
+        for line_number, raw_line in enumerate(stream, 1):
+            if deadline is not None and time.monotonic() > deadline:
+                timed_out = True
+                break
             line = raw_line.strip()
             if not line:
                 continue
@@ -254,11 +271,15 @@ def build_session_summary(path: Path, session_id: str) -> str:
             if not isinstance(entry, dict):
                 skipped_lines += 1
                 continue
-            if entry.get("type") == "session" and not meta:
-                meta = {
-                    "cwd": entry.get("cwd"),
-                    "timestamp": entry.get("timestamp"),
-                }
+            if entry.get("type") == "session":
+                recorded_id = entry.get("id")
+                if isinstance(recorded_id, str) and recorded_id and recorded_id != session_id:
+                    raise SessionMismatchError
+                if not meta:
+                    meta = {
+                        "cwd": entry.get("cwd"),
+                        "timestamp": entry.get("timestamp"),
+                    }
                 continue
             if entry.get("type") != "message":
                 continue
@@ -276,6 +297,8 @@ def build_session_summary(path: Path, session_id: str) -> str:
                 text = extract_session_text(content).strip()
                 if text:
                     recent_users.append((timestamp, text))
+                    if include_summary and len(digest_parts) < 2000:
+                        digest_parts.append("用户：" + clip_session_text(text, 1200))
             elif role == "assistant":
                 if has_tool_call(content):
                     continue
@@ -283,13 +306,42 @@ def build_session_summary(path: Path, session_id: str) -> str:
                 if text:
                     conclusion_count += 1
                     recent_conclusions.append((timestamp, text))
+                    if include_summary and len(digest_parts) < 2000:
+                        digest_parts.append("助手：" + clip_session_text(text, 1200))
 
-    cwd = meta.get("cwd") if isinstance(meta.get("cwd"), str) else "未知"
-    started = meta.get("timestamp") if isinstance(meta.get("timestamp"), str) else "未知"
+    digest = "\n\n".join(digest_parts)
+    if len(digest) > MAX_DIGEST_CHARS:
+        digest = truncate_text(digest, MAX_DIGEST_CHARS)
+    return {
+        "cwd": meta.get("cwd") if isinstance(meta.get("cwd"), str) else "未知",
+        "started": (
+            meta.get("timestamp")
+            if isinstance(meta.get("timestamp"), str)
+            else "未知"
+        ),
+        "user_count": user_count,
+        "conclusion_count": conclusion_count,
+        "skipped_lines": skipped_lines,
+        "recent_users": list(recent_users),
+        "recent_conclusions": list(recent_conclusions),
+        "digest": digest,
+        "timed_out": timed_out,
+    }
+
+
+def render_session_summary(
+    session_id: str,
+    data: dict,
+    pi_summary: str | None = None,
+) -> str:
+    user_count = data["user_count"]
+    conclusion_count = data["conclusion_count"]
+    recent_users = data["recent_users"]
+    recent_conclusions = data["recent_conclusions"]
     lines = [
         f"会话 ID：{session_id}",
-        f"工作目录：{cwd}",
-        f"开始时间：{started}",
+        f"工作目录：{data['cwd']}",
+        f"开始时间：{data['started']}",
         (
             f"用户消息：共 {user_count} 条"
             + (f"，只显示最近 {len(recent_users)} 条" if user_count > len(recent_users) else "")
@@ -303,8 +355,12 @@ def build_session_summary(path: Path, session_id: str) -> str:
             )
         ),
     ]
-    if skipped_lines:
-        lines.append(f"无法解析的行：{skipped_lines} 行")
+    if data["timed_out"]:
+        lines.append("读取超时，以下内容可能不完整。")
+    if data["skipped_lines"]:
+        lines.append(f"无法解析的行：{data['skipped_lines']} 行")
+    if pi_summary is not None:
+        lines.extend(["", "## Pi 会话总结", clip_session_text(pi_summary, MAX_SUMMARY_CHARS)])
     lines.extend(["", "## 用户消息"])
     if recent_users:
         for timestamp, text in recent_users:
@@ -501,8 +557,10 @@ class LocalMcpApp:
             {
                 "name": "read_session",
                 "description": (
-                    f"按精确 ID 查看历史 Pi 会话摘要；单次最多约 {timeout} 秒，通常很快。"
-                    "只返回工作目录、用户消息和最近几轮结论，不含思考过程、工具输出和敏感值。"
+                    f"按精确 ID 查看历史 Pi 会话摘要；单次最多约 {timeout} 秒，超时终止。"
+                    "返回工作目录、最近 20 条用户消息和最近 5 条助手结论；"
+                    "可选 include_summary=true 额外调用一次无头 Pi 总结整个会话。"
+                    "不含思考过程、工具输出和敏感值。"
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -510,6 +568,13 @@ class LocalMcpApp:
                         "session_id": {
                             "type": "string",
                             "description": "要查看的历史 Pi 会话 ID，必须精确匹配",
+                        },
+                        "include_summary": {
+                            "type": "boolean",
+                            "description": (
+                                "可选，默认 false；true 时额外调用一次无头 Pi 总结整个会话，"
+                                "耗时更长，最多约 110 秒，超时终止"
+                            ),
                         },
                     },
                     "required": ["session_id"],
@@ -526,10 +591,9 @@ class LocalMcpApp:
 
     def finalize_output(self, text: str) -> str:
         redacted, count = redact_text(text)
-        result = truncate_text(redacted, self.config.max_output)
-        if count:
-            result += f"\n\n[敏感信息已自动脱敏 {count} 处]"
-        return result
+        note = f"\n\n[敏感信息已自动脱敏 {count} 处]" if count else ""
+        limit = max(0, self.config.max_output - len(note))
+        return truncate_text(redacted, limit) + note
 
     def run_headless(self, mode: str, workdir: Path, prompt: str) -> tuple[str, bool]:
         script = HEADLESS_SCRIPT
@@ -564,19 +628,12 @@ class LocalMcpApp:
             output = result.stderr.strip() or "命令已执行，但没有文本输出。"
         return output, False
 
-    def run_git(self, workdir: Path, args: list[str]) -> ProcessResult:
-        command = [
-            "docker",
-            "exec",
-            "--user",
-            self.config.username,
-            "--workdir",
-            str(workdir),
-            self.config.container,
-            "git",
-            *args,
-        ]
-        return run_process(command, input_text=None, timeout=GIT_TIMEOUT)
+    def run_git(
+        self, workdir: Path, args: list[str], *, timeout: float = GIT_TIMEOUT
+    ) -> ProcessResult:
+        return run_process(
+            ["git", *args], input_text=None, timeout=timeout, cwd=workdir
+        )
 
     def investigate(self, args: dict) -> tuple[str, bool]:
         reject_unknown_fields(args, {"query", "scope"})
@@ -640,28 +697,52 @@ class LocalMcpApp:
         else:
             workdir = self.config.workdir
 
-        status = self.run_git(workdir, ["status", "--short", "--branch"])
+        timeout_seconds = max(0.1, min(float(GIT_TIMEOUT), float(self.config.timeout)))
+        deadline = time.monotonic() + timeout_seconds
+
+        def remaining() -> float:
+            return max(0.1, deadline - time.monotonic())
+
+        def git_timeout_message(label: str) -> str:
+            return f"{label} 超过 {timeout_seconds:g} 秒未完成，已终止。"
+
+        if time.monotonic() > deadline:
+            return git_timeout_message("git 读取"), True
+        status = self.run_git(workdir, ["status", "--short", "--branch"], timeout=remaining())
         if status.timed_out:
-            return "git status 超过 20 秒未完成，已终止。", True
+            return git_timeout_message("git status"), True
         if status.returncode != 0:
             detail = status.stderr.strip() or status.stdout.strip() or "未知错误"
             return f"无法读取 git 状态：{detail}", True
 
+        if time.monotonic() > deadline:
+            return git_timeout_message("git diff"), True
         diff = self.run_git(
             workdir,
             ["diff", "--no-color", "--no-ext-diff", "--unified=2", "HEAD"],
+            timeout=remaining(),
         )
         if diff.timed_out:
-            return "git diff 超过 20 秒未完成，已终止。", True
+            return git_timeout_message("git diff"), True
         if diff.returncode != 0:
+            if time.monotonic() > deadline:
+                return git_timeout_message("git diff"), True
             staged = self.run_git(
                 workdir,
                 ["diff", "--no-color", "--no-ext-diff", "--unified=2", "--cached"],
+                timeout=remaining(),
             )
+            if staged.timed_out:
+                return git_timeout_message("git diff"), True
+            if time.monotonic() > deadline:
+                return git_timeout_message("git diff"), True
             unstaged = self.run_git(
                 workdir,
                 ["diff", "--no-color", "--no-ext-diff", "--unified=2"],
+                timeout=remaining(),
             )
+            if unstaged.timed_out:
+                return git_timeout_message("git diff"), True
             if staged.returncode != 0 or unstaged.returncode != 0:
                 detail = (
                     unstaged.stderr.strip()
@@ -686,13 +767,51 @@ class LocalMcpApp:
         ]
         return "\n".join(parts), False
 
+    def generate_session_summary(self, session_id: str, data: dict) -> str:
+        workdir = self.config.workdir
+        cwd = data.get("cwd")
+        if isinstance(cwd, str) and cwd and cwd != "未知":
+            try:
+                candidate = Path(cwd).resolve()
+            except OSError:
+                candidate = None
+            if (
+                candidate is not None
+                and candidate.is_dir()
+                and is_under_roots(candidate, self.config.roots)
+            ):
+                workdir = candidate
+        digest, _ = redact_text(data.get("digest", ""))
+        if not digest.strip():
+            digest = "（会话中没有可用的用户消息或助手结论）"
+        prompt = (
+            "你是历史会话总结助手。请根据下面的会话转写，用简体中文总结这次会话。\n"
+            f"会话 ID：{session_id}\n"
+            f"工作目录：{cwd or '未知'}\n\n"
+            "总结要包含：会话目标、已完成工作、关键决定、当前状态和未完成项、下一步建议。\n"
+            "不要编造转写里没有的内容；不要输出密钥、token、密码或完整环境变量；"
+            "总长不超过 800 字。\n\n"
+            "会话转写（已脱敏）：\n"
+            f"{digest}\n"
+        )
+        summary_text, is_error = self.run_headless("summarize", workdir, prompt)
+        if is_error:
+            detail = clip_session_text(summary_text, 600)
+            if detail:
+                return f"生成总结失败，仍返回下面提取的消息。\n\n{detail}"
+            return "生成总结失败，仍返回下面提取的消息。"
+        return clip_session_text(summary_text, MAX_SUMMARY_CHARS)
+
     def read_session(self, args: dict) -> tuple[str, bool]:
-        reject_unknown_fields(args, {"session_id"})
+        reject_unknown_fields(args, {"session_id", "include_summary"})
         session_id = validate_string(
             args, "session_id", required=True, max_len=128
         )
         if not SESSION_ID_RE.fullmatch(session_id):
             raise InvalidParams("session_id 只能包含字母、数字、下划线和连字符")
+        include_summary = args.get("include_summary", False)
+        if not isinstance(include_summary, bool):
+            raise InvalidParams("include_summary 必须是布尔值")
         sessions_root = self.config.sessions_dir
         if not sessions_root.is_dir():
             return "找不到历史会话目录，无法读取。", True
@@ -701,8 +820,11 @@ class LocalMcpApp:
         except OSError:
             return "历史会话目录无法访问。", True
 
+        deadline = time.monotonic() + max(1.0, float(self.config.timeout))
         matches = []
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if time.monotonic() > deadline:
+                return "读取会话超过时间上限，已终止。", True
             for name in filenames:
                 if name != f"{session_id}.jsonl" and not name.endswith(
                     f"_{session_id}.jsonl"
@@ -726,10 +848,24 @@ class LocalMcpApp:
         try:
             if path.stat().st_size > MAX_SESSION_BYTES:
                 return "会话文件过大，拒绝读取。", True
-            summary = build_session_summary(path, session_id)
+            data = parse_session_file(
+                path,
+                session_id,
+                deadline=deadline,
+                include_summary=include_summary,
+            )
+        except SessionMismatchError:
+            return "会话文件 ID 与请求不一致，拒绝读取。", True
         except OSError:
             return "无法读取会话文件。", True
-        return summary, False
+
+        pi_summary = None
+        if include_summary:
+            if data["timed_out"]:
+                pi_summary = "读取会话超时，未生成 Pi 总结。"
+            else:
+                pi_summary = self.generate_session_summary(session_id, data)
+        return render_session_summary(session_id, data, pi_summary), False
 
     def call_tool(self, name: str, arguments: dict) -> dict:
         if not isinstance(arguments, dict):
@@ -1071,7 +1207,7 @@ def main(argv=None) -> int:
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     sys.stderr.write(
         f"{stamp} listening http://{config.host}:{config.port}/mcp "
-        f"workdir={config.workdir} timeout={config.timeout}s\n"
+        f"timeout={config.timeout}s\n"
     )
     sys.stderr.flush()
     try:

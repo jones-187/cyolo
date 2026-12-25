@@ -204,10 +204,18 @@ if ! bash -n bin/cyolo; then
     exit 1
 fi
 
-for tests_dir in tests plugins/agent-gateway/tests; do
+for tests_dir in tests plugins/agent-gateway/tests plugins/local-mcp/tests; do
     if ! test_output=$(python3 -m unittest discover -s "$tests_dir" 2>&1); then
         printf '%s\n' "$test_output" >&2
         printf '✗ 测试未通过（%s），已拒绝提交。确需跳过：SKIP_TEST_CHECK=1 git commit ...\n' "$tests_dir" >&2
         exit 1
     fi
 done
+
+if command -v node >/dev/null 2>&1; then
+    if ! test_output=$(node --test plugins/local-mcp/tests/readonly-policy.test.mjs 2>&1); then
+        printf '%s\n' "$test_output" >&2
+        printf '✗ 只读策略测试未通过，已拒绝提交。确需跳过：SKIP_TEST_CHECK=1 git commit ...\n' >&2
+        exit 1
+    fi
+fi

@@ -196,6 +196,11 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(by_name["investigate"]["inputSchema"]["required"], ["query"])
         self.assertEqual(by_name["implement"]["inputSchema"]["required"], ["plan"])
         self.assertEqual(by_name["read_session"]["inputSchema"]["required"], ["session_id"])
+        self.assertIn("include_summary", by_name["read_session"]["inputSchema"]["properties"])
+        self.assertEqual(
+            by_name["read_session"]["inputSchema"]["properties"]["include_summary"]["type"],
+            "boolean",
+        )
         self.assertEqual(by_name["investigate"]["annotations"]["readOnlyHint"], True)
         self.assertEqual(by_name["implement"]["annotations"]["readOnlyHint"], False)
         self.assertEqual(by_name["read_session"]["annotations"]["readOnlyHint"], True)
@@ -215,6 +220,7 @@ class McpServerTests(unittest.TestCase):
             ("tools/call", {"name": "read_session", "arguments": {}}),
             ("tools/call", {"name": "read_session", "arguments": {"session_id": 123}}),
             ("tools/call", {"name": "read_session", "arguments": {"session_id": "../etc/passwd"}}),
+            ("tools/call", {"name": "read_session", "arguments": {"session_id": "abc", "include_summary": "yes"}}),
             ("tools/call", {"name": "read_session", "arguments": {"session_id": "abc", "extra": 1}}),
             ("tools/call", {"name": "unknown", "arguments": {}}),
             ("tools/call", {"arguments": {}}),
@@ -348,19 +354,19 @@ class McpServerTests(unittest.TestCase):
         self.assertLessEqual(len(text), self.config.max_output)
         self.assertTrue(text.endswith(" END"))
 
-    def install_fake_docker(self, body):
+    def install_fake_git(self, body):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir(exist_ok=True)
-        docker = bin_dir / "docker"
-        docker.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body, encoding="utf-8")
-        docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
+        git = bin_dir / "git"
+        git.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body, encoding="utf-8")
+        git.chmod(git.stat().st_mode | stat.S_IXUSR)
         os.environ["PATH"] = f"{bin_dir}:{self.original_path or ''}"
-        return docker
+        return git
 
     def test_get_diff_status_and_redacted_diff(self):
         secret_value = "real" + "-secret-value"
         diff_line = "+token = \"" + secret_value + "\""
-        self.install_fake_docker(
+        self.install_fake_git(
             'if [[ " $* " == *" status "* ]]; then\n'
             "  printf '## main\\n M a.py\\n'\n"
             "elif [[ \" $* \" == *\" diff \"* ]]; then\n"
@@ -381,7 +387,7 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("[已脱敏:secret_assignment]", text)
 
     def test_get_diff_falls_back_when_no_head(self):
-        self.install_fake_docker(
+        self.install_fake_git(
             'if [[ " $* " == *" status "* ]]; then\n'
             "  printf '## main\\n?? new.py\\n'\n"
             "elif [[ \" $* \" == *\" diff \"* && \" $* \" == *\" HEAD \"* ]]; then\n"
@@ -404,7 +410,7 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("unstaged change", text)
 
     def test_get_diff_reports_not_git_repo(self):
-        self.install_fake_docker("printf 'fatal: not a git repository\\n' >&2\nexit 128\n")
+        self.install_fake_git("printf 'fatal: not a git repository\\n' >&2\nexit 128\n")
         status, headers, body = self.rpc(
             "tools/call",
             {"name": "get_diff", "arguments": {}},
@@ -526,6 +532,7 @@ class McpServerTests(unittest.TestCase):
         self.assertNotIn("中间过程不返回", text)
         self.assertNotIn("系统提示不返回", text)
         self.assertNotIn("别的会话内容", text)
+        self.assertNotIn("## Pi 会话总结", text)
 
     def test_read_session_limits_recent_messages_and_truncates(self):
         self.config.max_output = 12000
@@ -539,7 +546,7 @@ class McpServerTests(unittest.TestCase):
                 "cwd": "/workspace/demo",
             }
         ]
-        for index in range(1, 13):
+        for index in range(1, 26):
             entries.append(
                 {
                     "type": "message",
@@ -550,7 +557,7 @@ class McpServerTests(unittest.TestCase):
                     },
                 }
             )
-        for index in range(1, 5):
+        for index in range(1, 8):
             entries.append(
                 {
                     "type": "message",
@@ -567,16 +574,142 @@ class McpServerTests(unittest.TestCase):
             {"name": "read_session", "arguments": {"session_id": session_id}},
         )
         text = body["result"]["content"][0]["text"]
-        self.assertIn("用户消息：共 12 条，只显示最近 8 条", text)
-        self.assertIn("用户消息-12", text)
-        self.assertIn("用户消息-05", text)
-        self.assertNotIn("用户消息-04", text)
+        self.assertIn("用户消息：共 25 条，只显示最近 20 条", text)
+        self.assertIn("用户消息-25", text)
+        self.assertIn("用户消息-06", text)
+        self.assertNotIn("用户消息-05", text)
         self.assertNotIn("用户消息-01", text)
-        self.assertIn("助手结论：共 4 条，只显示最近 3 条", text)
-        self.assertIn("结论-04", text)
-        self.assertIn("结论-02", text)
+        self.assertIn("助手结论：共 7 条，只显示最近 5 条", text)
+        self.assertIn("结论-07", text)
+        self.assertIn("结论-03", text)
+        self.assertNotIn("结论-02", text)
         self.assertNotIn("结论-01", text)
         self.assertIn("[...内容过长，已截断...]", text)
+
+    def test_read_session_optional_pi_summary_uses_whole_session_digest(self):
+        self.config.max_output = 12000
+        session_id = "summary-session-id"
+        secret = "real" + "-secret-value-789"
+        capture = Path(self.tmp.name) / "summary-capture"
+        self.make_fake_headless(
+            f'cat > "{capture}.stdin"\n'
+            f'printf \'%s\\n\' "$@" > "{capture}.args"\n'
+            "printf 'Pi 总结：目标、决定和下一步。\\n'\n"
+        )
+        entries = [
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": "2026-12-25T09:00:00.000Z",
+                "cwd": "/workspace/demo",
+            }
+        ]
+        for index in range(1, 23):
+            content = f"用户消息-{index:02d}"
+            if index == 1:
+                content += " " + "api_key = '" + secret + "'"
+            entries.append(
+                {
+                    "type": "message",
+                    "timestamp": f"2026-12-25T09:00:{index:02d}.000Z",
+                    "message": {"role": "user", "content": content},
+                }
+            )
+        entries.append(
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T09:01:00.000Z",
+                "message": {"role": "assistant", "content": "会话结论-最终"},
+            }
+        )
+        self.write_session(session_id, entries)
+        status, headers, body = self.rpc(
+            "tools/call",
+            {
+                "name": "read_session",
+                "arguments": {"session_id": session_id, "include_summary": True},
+            },
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("## Pi 会话总结", text)
+        self.assertIn("Pi 总结：目标、决定和下一步。", text)
+        self.assertIn("## 用户消息", text)
+        self.assertLess(text.index("## Pi 会话总结"), text.index("## 用户消息"))
+        self.assertIn("用户消息-22", text)
+        self.assertNotIn("用户消息-01", text)
+        self.assertIn("会话结论-最终", text)
+
+        prompt = Path(f"{capture}.stdin").read_text(encoding="utf-8")
+        args = Path(f"{capture}.args").read_text(encoding="utf-8")
+        self.assertIn("summarize", args)
+        self.assertIn("用户消息-01", prompt)
+        self.assertIn("用户消息-22", prompt)
+        self.assertIn("会话结论-最终", prompt)
+        self.assertNotIn(secret, prompt)
+        self.assertIn("[已脱敏:secret_assignment]", prompt)
+
+    def test_read_session_summary_failure_still_returns_messages(self):
+        self.config.max_output = 12000
+        session_id = "summary-failure-id"
+        self.make_fake_headless("echo '模型不可用' >&2\nexit 2\n")
+        self.write_session(
+            session_id,
+            [
+                {
+                    "type": "session",
+                    "version": 3,
+                    "id": session_id,
+                    "timestamp": "2026-12-25T09:00:00.000Z",
+                    "cwd": "/workspace/demo",
+                },
+                {
+                    "type": "message",
+                    "message": {"role": "user", "content": "需要保留的用户消息"},
+                },
+            ],
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {
+                "name": "read_session",
+                "arguments": {"session_id": session_id, "include_summary": True},
+            },
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("生成总结失败", text)
+        self.assertIn("需要保留的用户消息", text)
+
+    def test_read_session_rejects_mismatched_header_id(self):
+        session_id = "requested-session-id"
+        self.write_session(
+            session_id,
+            [
+                {
+                    "type": "session",
+                    "version": 3,
+                    "id": "different-session-id",
+                    "timestamp": "2026-12-25T09:00:00.000Z",
+                    "cwd": "/workspace/demo",
+                },
+                {
+                    "type": "message",
+                    "message": {"role": "user", "content": "不应返回"},
+                },
+            ],
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "read_session", "arguments": {"session_id": session_id}},
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("不一致", result["content"][0]["text"])
 
     def test_read_session_not_found_and_missing_dir(self):
         status, headers, body = self.rpc(
@@ -627,6 +760,16 @@ class McpServerTests(unittest.TestCase):
         result = body["result"]
         self.assertEqual(result["isError"], True)
         self.assertIn("找不到会话", result["content"][0]["text"])
+
+    def test_finalize_output_keeps_redaction_note_within_limit(self):
+        self.config.max_output = 220
+        app = mcp_server.LocalMcpApp(self.config)
+        secret = "real" + "-secret-value-123"
+        text = "A" * 500 + " " + "token = '" + secret + "'"
+        output = app.finalize_output(text)
+        self.assertLessEqual(len(output), 220)
+        self.assertIn("[敏感信息已自动脱敏 1 处]", output)
+        self.assertNotIn(secret, output)
 
     def test_config_validation(self):
         with self.assertRaises(SystemExit):

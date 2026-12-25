@@ -35,8 +35,8 @@ while (($#)); do
 done
 [[ -n $workdir ]] || die '必须指定 --workdir'
 case $mode in
-    investigate|implement) ;;
-    *) die '--mode 只能是 investigate 或 implement' ;;
+    investigate|implement|summarize) ;;
+    *) die '--mode 只能是 investigate、implement 或 summarize' ;;
 esac
 [[ $timeout_sec =~ ^[1-9][0-9]*$ ]] || die '--timeout 必须是正整数'
 
@@ -56,6 +56,8 @@ readonly_extension="$REPO_DIR/plugins/local-mcp/pi/readonly-extension.ts"
 pi_args=(pi -p --no-session --no-mcp)
 if [[ $mode == investigate ]]; then
     pi_args+=(--no-extensions -e "$readonly_extension" --tools read,grep,find,ls,bash)
+elif [[ $mode == summarize ]]; then
+    pi_args+=(--no-extensions --no-tools --no-skills --no-context-files)
 fi
 
 exec docker exec -i --user "$(id -un)" --workdir "$workdir" \

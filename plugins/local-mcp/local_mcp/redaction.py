@@ -9,8 +9,14 @@ from __future__ import annotations
 import re
 
 PLACEHOLDER_RE = re.compile(
-    r"(?i)(?:fake|example|placeholder|dummy|test|sample|change[_-]?me|"
-    r"redact|your[_-]|replace|\$\{?[A-Za-z_]|<[^>]+>|^\*+$|^x{4,}$)"
+    r"(?i)(?:"
+    r"(?:^|[^A-Za-z])(?:fake|example|placeholder|dummy|test|sample|"
+    r"change[_-]?me|redact|your|replace)(?![A-Za-z])"
+    r"|\$\{?[A-Za-z_]"
+    r"|<[^>]+>"
+    r"|^\*+$"
+    r"|^x{4,}$"
+    r")"
 )
 
 TOKEN_PATTERNS = (
@@ -37,11 +43,16 @@ HEADER_RE = re.compile(
 )
 BEARER_RE = re.compile(r"(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{8,})\b")
 QUOTED_ASSIGN_RE = re.compile(
-    r"""(?i)\b((?:[A-Za-z0-9]+[_-])*(?:key|token|secret|password|passwd))\b"""
+    r"""(?i)(["']?\b(?:[A-Za-z0-9]+[_-])*(?:key|token|secret|password|passwd)\b["']?)"""
     r"""(\s*[:=]\s*)(['"])([^'"]{8,})\3"""
 )
 BARE_ASSIGN_RE = re.compile(
     r"""\b((?:[A-Z][A-Z0-9]*_)*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD))\b(\s*=\s*)([^\s'"`]{8,})"""
+)
+YAML_ASSIGN_RE = re.compile(
+    r"""(?m)^([ \t]*(?:- [ \t]*)?)"""
+    r"""(["']?\b(?:[A-Za-z0-9]+[_-])*(?:key|token|secret|password|passwd)\b["']?[ \t]*:[ \t]+)"""
+    r"""([^\s#'"\[][^#\n]*?)([ \t]*)(#.*)?$"""
 )
 URL_USERINFO_RE = re.compile(
     r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)"
@@ -120,6 +131,19 @@ def redact_text(text: str) -> tuple[str, int]:
         return f"{match.group(1)}{match.group(2)}[已脱敏:secret_assignment]"
 
     result = BARE_ASSIGN_RE.sub(replace_bare_assign, result)
+
+    def replace_yaml_assign(match: re.Match) -> str:
+        nonlocal count
+        value = match.group(3).strip()
+        if len(value) < 8 or is_placeholder(value):
+            return match.group(0)
+        count += 1
+        return (
+            f"{match.group(1)}{match.group(2)}"
+            f"[已脱敏:secret_assignment]{match.group(4)}{match.group(5) or ''}"
+        )
+
+    result = YAML_ASSIGN_RE.sub(replace_yaml_assign, result)
 
     def replace_url_password(match: re.Match) -> str:
         nonlocal count

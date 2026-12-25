@@ -7,6 +7,7 @@ const SENSITIVE_SEGMENTS = new Set([
   ".aws",
   ".gnupg",
   ".docker",
+  ".codex",
   "secrets",
   "credentials",
 ]);
@@ -27,7 +28,8 @@ const SENSITIVE_NAMES = new Set([
 
 const SAFE_ENV_SUFFIXES = [".env.example"];
 
-const PLACEHOLDER_RE = /(fake|example|placeholder|dummy|test|sample|change[_-]?me|redact|your[_-]|replace)/i;
+const PLACEHOLDER_RE =
+  /(?:^|[^A-Za-z])(?:fake|example|placeholder|dummy|test|sample|change[_-]?me|redact|your|replace)(?![A-Za-z])/i;
 
 export function isSensitivePath(rawPath) {
   if (typeof rawPath !== "string") return false;
