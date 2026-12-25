@@ -31,7 +31,8 @@ services:
       - ${CYOLO_ROOT}:${CYOLO_ROOT}
       - ${HOST_HOME}/.pi:${HOST_HOME}/.pi
       - ${HOST_HOME}/.codex:${HOST_HOME}/.codex
-      - ${HOST_HOME}/.agents:${HOST_HOME}/.agents:ro
+      # 技能安装要在容器内直接写宿主 ~/.agents/skills，所以可写。
+      - ${HOST_HOME}/.agents:${HOST_HOME}/.agents
       - ${MODSEARCH_PACKAGE_DIR}:${MODSEARCH_PACKAGE_DIR}:ro
       - ${HOST_HOME}/.modsearch:${HOST_HOME}/.modsearch:ro
       - ${HOST_HOME}/.config/opencode:${HOST_HOME}/.config/opencode:ro
