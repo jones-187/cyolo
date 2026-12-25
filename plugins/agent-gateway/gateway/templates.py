@@ -59,15 +59,16 @@ def _yaml_quote(value, label):
 def _workday_gate(settings):
     """生成周期任务里按中国法定工作日跳过本次运行的 shell 片段。
 
-    检查脚本和 headless 脚本在宿主同一个 bin 目录；脚本缺文件或执行失败时
-    落回继续运行，避免误跳过正常工作日的任务。
+    检查脚本和 headless 脚本在宿主同一个 bin 目录；脚本的 stderr 原样进步骤日志。
+    脚本缺文件或执行失败时落回继续运行，避免误跳过正常工作日的任务。
     """
     checker = Path(settings["headless_script"]).parent / "cyolo-workday-check"
     checker_path = _safe_path(str(checker), "workday_check")
     return (
-        f"      daycheck=$('{checker_path}' 2>/dev/null) || daycheck='run'\n"
+        f"      daycheck=$('{checker_path}') || daycheck='run'\n"
+        '      echo "工作日检查：$daycheck"\n'
         "      if [ \"${daycheck%% *}\" = 'skip' ]; then\n"
-        "        echo \"非工作日，跳过本次运行：$daycheck\"\n"
+        "        echo \"非工作日，跳过本次运行\"\n"
         "        exit 0\n"
         "      fi\n"
     )

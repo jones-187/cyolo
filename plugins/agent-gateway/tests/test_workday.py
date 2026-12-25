@@ -1,13 +1,18 @@
 import subprocess
 import sys
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gateway.workday import classify  # noqa: E402
+from gateway.workday import (  # noqa: E402
+    HOLIDAY_DIR,
+    china_today,
+    classify,
+    load_year,
+)
 
 SCRIPT = ROOT / "bin" / "cyolo-workday-check"
 
@@ -43,15 +48,27 @@ class WorkdayClassifyTest(unittest.TestCase):
 
     def test_unknown_year_falls_back_to_weekend_rule_with_warning(self):
         # 2030-01-02 是周三；节假日表里没有 2030 年。
-        workday, reason = classify(date(2030, 1, 2))
+        warnings = []
+        workday, reason = classify(date(2030, 1, 2), warn=warnings.append)
         self.assertTrue(workday)
         self.assertIn("2030", reason)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("2030", warnings[0])
         workday, _ = classify(date(2030, 1, 5))
         self.assertFalse(workday)
 
-    def test_holiday_data_invariants(self):
-        from gateway.workday import HOLIDAY_DIR, load_year
+    def test_china_today_uses_utc_eight_boundary(self):
+        # UTC 2026-12-31 16:30 已经是北京时间 2027-01-01 00:30。
+        self.assertEqual(
+            china_today(datetime(2026, 12, 31, 16, 30, tzinfo=timezone.utc)),
+            date(2027, 1, 1),
+        )
+        self.assertEqual(
+            china_today(datetime(2026, 12, 31, 15, 59, tzinfo=timezone.utc)),
+            date(2026, 12, 31),
+        )
 
+    def test_holiday_data_invariants(self):
         files = sorted(HOLIDAY_DIR.glob("*.json"))
         self.assertTrue(files)
         for path in files:

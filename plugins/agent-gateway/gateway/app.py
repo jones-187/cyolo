@@ -38,12 +38,17 @@ TERMINAL_RUN_STATUSES = ("succeeded",) + FAILED_RUN_STATUSES
 NAME_MAX_LEN = 60
 DESCRIPTION_MAX_LEN = 200
 UPDATE_FIELDS = {"prompt", "name", "description", "schedule", "workday_only"}
-DAG_FIELDS = {"name", "description", "schedule", "workday_only"}
+RERENDER_FIELDS = {"name", "description", "schedule", "workday_only"}
 WORKDAY_ONLY_HINT = (
     "周期任务必须传 workday_only：true 表示只在国务院规定的法定工作日运行，"
     "跳过周末和法定节假日，调休补班的周末照常运行；"
     "false 表示按 cron 原样运行"
 )
+
+
+def workday_only_enabled(task):
+    """旧周期任务索引里没有 workday_only 时按未开启处理。"""
+    return bool(task.get("workday_only"))
 
 
 class GatewayError(RuntimeError):
@@ -533,7 +538,7 @@ class Gateway:
         if "workday_only" in payload:
             workday_only = _parse_workday_only(payload["workday_only"])
 
-        if DAG_FIELDS & set(payload):
+        if RERENDER_FIELDS & set(payload):
             try:
                 _, run_status = self._latest_periodic_run(task["dag_name"])
             except DaguError as exc:
@@ -556,7 +561,7 @@ class Gateway:
             new_workday_only = (
                 workday_only
                 if "workday_only" in payload
-                else bool(task.get("workday_only"))
+                else workday_only_enabled(task)
             )
             dag_description = (
                 f"{new_name}：{new_description}" if new_description else new_name

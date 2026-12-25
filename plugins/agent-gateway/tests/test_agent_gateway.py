@@ -497,6 +497,7 @@ class GatewayTest(unittest.TestCase):
         result = self._run_wake_pi(self.dagu.dags[view["dag_name"]])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(marker.exists())
+        self.assertIn("工作日检查：run 2026-12-25", result.stdout)
         self.assertIn("===== 提示词 =====", result.stdout)
 
     def test_workday_gate_runs_pi_when_checker_fails(self):
@@ -507,6 +508,8 @@ class GatewayTest(unittest.TestCase):
         result = self._run_wake_pi(self.dagu.dags[view["dag_name"]])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(marker.exists())
+        self.assertIn("工作日检查：run", result.stdout)
+        self.assertIn("boom", result.stderr)
 
     def test_create_periodic_task_with_name_slug_and_description(self):
         view = self.gateway.create_task(

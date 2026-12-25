@@ -106,7 +106,7 @@
 - 网关创建任务前检查 `dagu_env_file` 存在且可读。Dagu 遇到缺失或格式错误的 dotenv 文件会静默跳过，不能靠它报错。
 - Dagu 文档明确说明变量值不做 shell 转义。DAG 模板里不出现 prompt 内容，只出现固定路径、网关生成的 `id` 和任务 `description`；`description` 写模板前做单引号 YAML 转义，且不能包含密钥。
 - 网关把 prompt 写成 `0600` 文件。Dagu 步骤在宿主机把文件读入 shell 变量，先把原文打印到 `wake_pi` 步骤 `stdout` 日志，再把同一份文本经 `docker exec -i` 的标准输入送入容器。
-- 步骤命令固定调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh --workdir <允许目录>`，标准输入来自读取到的 prompt 文本。
+- 步骤命令固定调用 `plugins/agent-gateway/bin/cyolo-headless-pi.sh --workdir <允许目录>`，标准输入来自读取到的 prompt 文本。开了 `workday_only` 的周期任务在调用无头脚本前先执行同目录的 `bin/cyolo-workday-check`；非工作日打印跳过原因并 `exit 0`，不启动 pi。
 - 无头脚本和 `bin/cyolo` 共用 `scripts/cyolo_env.sh`：按环境变量名透传，排除同一份运行时黑名单。`--env` 只带变量名，值不进入主机进程列表。
 - 网关 token 由宿主入口从 `0600` 文件读入 `CYOLO_AGENT_GATEWAY_TOKEN`，和模型 key 一样按环境变量透传进容器，不挂载文件，也不写入容器配置。
 - 网关调用 Dagu 用服务账号 key，只开 `rest_api`。容器只拿到网关 token。
@@ -190,6 +190,7 @@ npx skills add ./plugins/agent-gateway/skills/agent-schedule -g
 - 单元测试：`python3 -m unittest discover -s plugins/agent-gateway/tests` 83 项通过，包含延时一次性任务的创建、校验、状态刷新、取消、调度清理、标签同步、日志和删除。
 - 标签与列表整理（2026-12-24）：顶层标签固定为 `agent-task` + `agent-once` / `agent-periodic`，不再写任务 id；用 `plugins/agent-gateway/bin/cyolo-agent-gateway-sync-dags` 同步了现有 5 个 DAG（6 个 Dagu 中已不存在的旧 DAG 自动跳过）；Dagu UI 按 `agent-once` 筛出 3 条一次性任务，按 `agent-periodic` 筛出 2 条周期任务。
 - 延时一次性终态清理：修复 `run_at` 已过期时重渲染被“必须晚于当前时间”拒绝的问题；真实任务 `b20c14d486f5` 完成后网关自动去掉其调度，`Active only` 隐藏，普通列表和标签筛选仍可查，运行历史与日志正常。
+- 法定工作日跳过（2026-12-25）：周期任务新增必填字段 `workday_only`，DAG 在唤醒 pi 前调用 `bin/cyolo-workday-check`；节假日表覆盖 2026、2027 年，缺年份按周末规则判断并在日志打警告；单元测试 `python3 -m unittest discover -s plugins/agent-gateway/tests` 103 项通过。真实 cron 到点跳过尚未验证；存量 9 个周期任务需要在重启网关后补 `workday_only` 取值。
 
 ## 当前状态与待验证
 

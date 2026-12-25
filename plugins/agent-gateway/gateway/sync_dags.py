@@ -15,12 +15,12 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from gateway.app import Gateway
+    from gateway.app import Gateway, workday_only_enabled
     from gateway.dagu_client import DaguError, RestDaguClient
     from gateway.server import DEFAULT_CONFIG, load_config
     from gateway.templates import TemplateError, render_pi_task
 else:
-    from .app import Gateway
+    from .app import Gateway, workday_only_enabled
     from .dagu_client import DaguError, RestDaguClient
     from .server import DEFAULT_CONFIG, load_config
     from .templates import TemplateError, render_pi_task
@@ -54,7 +54,7 @@ def desired_spec(gateway, task):
             profile["template"],
             schedule=task.get("schedule"),
             description=_dag_description(task, "周期任务"),
-            workday_only=bool(task.get("workday_only")),
+            workday_only=workday_only_enabled(task),
             **common,
         )
         return spec, False

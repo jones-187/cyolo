@@ -24,10 +24,9 @@ TZ_OFFSET = timedelta(hours=8)
 WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
-def load_year(year, data_dir=None):
+def load_year(year):
     """读取指定年份的节假日表；没有该年数据时返回 None。"""
-    directory = Path(data_dir) if data_dir else HOLIDAY_DIR
-    path = directory / f"{year}.json"
+    path = HOLIDAY_DIR / f"{year}.json"
     if not path.is_file():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
@@ -41,26 +40,27 @@ def china_today(now=None):
     return reference.astimezone(timezone(TZ_OFFSET)).date()
 
 
-def classify(day, data_dir=None, warn=None):
+def classify(day, warn=None):
     """判断 `day` 是不是中国法定工作日，返回 (是否工作日, 说明)。"""
     text = day.isoformat()
     weekday = WEEKDAY_NAMES[day.weekday()]
-    data = load_year(day.year, data_dir)
+    weekend = day.weekday() >= 5
+    data = load_year(day.year)
     if data is None:
         message = f"{day.year} 年节假日表缺失，按周末规则判断"
         (warn or (lambda _msg: None))(message)
-        if day.weekday() >= 5:
-            return False, f"{weekday} 周末（{message}）"
-        return True, f"{weekday} 工作日（{message}）"
-    makeup = data.get("makeup_workdays") or []
-    if text in makeup:
-        return True, f"{weekday} 调休补班"
-    holidays = data.get("holidays") or {}
-    if text in holidays:
-        return False, f"{weekday} {holidays[text]}"
-    if day.weekday() >= 5:
-        return False, f"{weekday} 周末"
-    return True, f"{weekday} 工作日"
+        suffix = f"（{message}）"
+    else:
+        makeup = data.get("makeup_workdays") or []
+        if text in makeup:
+            return True, f"{weekday} 调休补班"
+        holidays = data.get("holidays") or {}
+        if text in holidays:
+            return False, f"{weekday} {holidays[text]}"
+        suffix = ""
+    if weekend:
+        return False, f"{weekday} 周末{suffix}"
+    return True, f"{weekday} 工作日{suffix}"
 
 
 def main(argv=None):
