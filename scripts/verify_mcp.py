@@ -11,14 +11,6 @@ import time
 import tomllib
 
 
-SERVERS = (
-    "public-cloud-log-diagnostics",
-    "mysql-query-diagnostics",
-    "grafana-test",
-    "grafana-prod",
-)
-
-
 def receive_lines(stream, messages):
     for line in stream:
         try:
@@ -90,10 +82,13 @@ def check_server(name, config):
 def main():
     with (Path.home() / ".codex/config.toml").open("rb") as config_file:
         configurations = tomllib.load(config_file).get("mcp_servers", {})
+    if not configurations:
+        print("未配置任何 MCP 服务")
+        return 0
     failures = 0
-    for name in SERVERS:
+    for name, configuration in configurations.items():
         try:
-            check_server(name, configurations[name])
+            check_server(name, configuration)
         except Exception as error:
             # 错误对象可能带有凭据或服务返回内容，只打印类型。
             print(f"{name}: 验证失败（{type(error).__name__}），未输出服务日志或配置值")
