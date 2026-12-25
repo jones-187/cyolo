@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """cyolo local MCP Server（Streamable HTTP）。
 
-给 MCP SuperAssistant G 提供三个最小工具：investigate、implement、get_diff。
-服务跑在宿主，工具调用时通过 docker exec 进 pi_yolo_env 执行无头 Pi 或 git。
+给 MCP SuperAssistant G 提供四个受控工具：investigate、implement、get_diff、read_session。
+服务跑在宿主；前三个通过 docker exec 进 pi_yolo_env 执行无头 Pi 或 git，
+read_session 只按精确 ID 读取历史 Pi 会话摘要。
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+from collections import deque
 import json
 import os
 import re
@@ -41,6 +43,12 @@ GIT_TIMEOUT = 20
 MAX_BODY_BYTES = 1024 * 1024
 CAPTURE_LIMIT = 200_000
 CONTAINER_NAME = "pi_yolo_env"
+MAX_SESSION_BYTES = 50 * 1024 * 1024
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+MAX_USER_MESSAGES = 8
+MAX_USER_CHARS = 600
+MAX_ASSISTANT_MESSAGES = 3
+MAX_ASSISTANT_CHARS = 1000
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -193,6 +201,127 @@ def truncate_text(text: str, limit: int) -> str:
     return text[:head_len] + marker + (text[-tail_len:] if tail_len else "")
 
 
+def clip_session_text(text: str, limit: int) -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n[...内容过长，已截断...]"
+
+
+def extract_session_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            value = block.get("text")
+            if isinstance(value, str) and value.strip():
+                parts.append(value)
+        elif isinstance(block, str) and block.strip():
+            parts.append(block)
+    return "\n".join(parts)
+
+
+def has_tool_call(content) -> bool:
+    if not isinstance(content, list):
+        return False
+    return any(
+        isinstance(block, dict) and block.get("type") == "toolCall"
+        for block in content
+    )
+
+
+def build_session_summary(path: Path, session_id: str) -> str:
+    meta = {}
+    user_count = 0
+    conclusion_count = 0
+    skipped_lines = 0
+    recent_users = deque(maxlen=MAX_USER_MESSAGES)
+    recent_conclusions = deque(maxlen=MAX_ASSISTANT_MESSAGES)
+
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for raw_line in stream:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                skipped_lines += 1
+                continue
+            if not isinstance(entry, dict):
+                skipped_lines += 1
+                continue
+            if entry.get("type") == "session" and not meta:
+                meta = {
+                    "cwd": entry.get("cwd"),
+                    "timestamp": entry.get("timestamp"),
+                }
+                continue
+            if entry.get("type") != "message":
+                continue
+            message = entry.get("message")
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            timestamp = entry.get("timestamp") or message.get("timestamp") or ""
+            if not isinstance(timestamp, str):
+                timestamp = str(timestamp)
+            timestamp = timestamp[:64]
+            content = message.get("content")
+            if role == "user":
+                user_count += 1
+                text = extract_session_text(content).strip()
+                if text:
+                    recent_users.append((timestamp, text))
+            elif role == "assistant":
+                if has_tool_call(content):
+                    continue
+                text = extract_session_text(content).strip()
+                if text:
+                    conclusion_count += 1
+                    recent_conclusions.append((timestamp, text))
+
+    cwd = meta.get("cwd") if isinstance(meta.get("cwd"), str) else "未知"
+    started = meta.get("timestamp") if isinstance(meta.get("timestamp"), str) else "未知"
+    lines = [
+        f"会话 ID：{session_id}",
+        f"工作目录：{cwd}",
+        f"开始时间：{started}",
+        (
+            f"用户消息：共 {user_count} 条"
+            + (f"，只显示最近 {len(recent_users)} 条" if user_count > len(recent_users) else "")
+        ),
+        (
+            f"助手结论：共 {conclusion_count} 条"
+            + (
+                f"，只显示最近 {len(recent_conclusions)} 条"
+                if conclusion_count > len(recent_conclusions)
+                else ""
+            )
+        ),
+    ]
+    if skipped_lines:
+        lines.append(f"无法解析的行：{skipped_lines} 行")
+    lines.extend(["", "## 用户消息"])
+    if recent_users:
+        for timestamp, text in recent_users:
+            label = f"[{timestamp}] " if timestamp else ""
+            lines.append(label + clip_session_text(text, MAX_USER_CHARS))
+    else:
+        lines.append("（没有用户消息）")
+    lines.extend(["", "## 最近结论"])
+    if recent_conclusions:
+        for timestamp, text in recent_conclusions:
+            label = f"[{timestamp}] " if timestamp else ""
+            lines.append(label + clip_session_text(text, MAX_ASSISTANT_CHARS))
+    else:
+        lines.append("（没有助手结论）")
+    return "\n".join(lines)
+
+
 def resolve_allowed_roots() -> list[Path]:
     roots = [Path.home() / "projects", Path("/tmp")]
     resolved = []
@@ -270,6 +399,7 @@ class LocalMcpConfig:
         timeout: int,
         max_output: int,
         container: str = CONTAINER_NAME,
+        sessions_dir: Path | None = None,
     ):
         self.host = host
         self.port = port
@@ -277,6 +407,11 @@ class LocalMcpConfig:
         self.timeout = timeout
         self.max_output = max_output
         self.container = container
+        self.sessions_dir = (
+            Path(sessions_dir).expanduser()
+            if sessions_dir is not None
+            else Path.home() / ".pi" / "agent" / "sessions"
+        )
         self.username = getpass.getuser()
         self.roots = resolve_allowed_roots()
 
@@ -354,6 +489,30 @@ class LocalMcpApp:
                             "description": "可选；git 仓库或目录路径，默认使用服务工作目录",
                         },
                     },
+                    "additionalProperties": False,
+                },
+                "annotations": {
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "idempotentHint": True,
+                    "openWorldHint": False,
+                },
+            },
+            {
+                "name": "read_session",
+                "description": (
+                    f"按精确 ID 查看历史 Pi 会话摘要；单次最多约 {timeout} 秒，通常很快。"
+                    "只返回工作目录、用户消息和最近几轮结论，不含思考过程、工具输出和敏感值。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "session_id": {
+                            "type": "string",
+                            "description": "要查看的历史 Pi 会话 ID，必须精确匹配",
+                        },
+                    },
+                    "required": ["session_id"],
                     "additionalProperties": False,
                 },
                 "annotations": {
@@ -527,6 +686,51 @@ class LocalMcpApp:
         ]
         return "\n".join(parts), False
 
+    def read_session(self, args: dict) -> tuple[str, bool]:
+        reject_unknown_fields(args, {"session_id"})
+        session_id = validate_string(
+            args, "session_id", required=True, max_len=128
+        )
+        if not SESSION_ID_RE.fullmatch(session_id):
+            raise InvalidParams("session_id 只能包含字母、数字、下划线和连字符")
+        sessions_root = self.config.sessions_dir
+        if not sessions_root.is_dir():
+            return "找不到历史会话目录，无法读取。", True
+        try:
+            root = sessions_root.resolve()
+        except OSError:
+            return "历史会话目录无法访问。", True
+
+        matches = []
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for name in filenames:
+                if name != f"{session_id}.jsonl" and not name.endswith(
+                    f"_{session_id}.jsonl"
+                ):
+                    continue
+                candidate = Path(dirpath) / name
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if resolved != root and root not in resolved.parents:
+                    continue
+                if resolved.is_file():
+                    matches.append(resolved)
+        unique_matches = sorted(set(matches))
+        if not unique_matches:
+            return f"找不到会话：{session_id}", True
+        if len(unique_matches) > 1:
+            return f"找到多个匹配会话，无法确定：{session_id}", True
+        path = unique_matches[0]
+        try:
+            if path.stat().st_size > MAX_SESSION_BYTES:
+                return "会话文件过大，拒绝读取。", True
+            summary = build_session_summary(path, session_id)
+        except OSError:
+            return "无法读取会话文件。", True
+        return summary, False
+
     def call_tool(self, name: str, arguments: dict) -> dict:
         if not isinstance(arguments, dict):
             raise InvalidParams("arguments 必须是对象")
@@ -534,6 +738,7 @@ class LocalMcpApp:
             "investigate": self.investigate,
             "implement": self.implement,
             "get_diff": self.get_diff,
+            "read_session": self.read_session,
         }
         handler = handlers.get(name)
         if handler is None:
@@ -589,7 +794,7 @@ def handle_rpc_message(app: LocalMcpApp, message) -> tuple[dict | None, int, dic
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "本地编码闭环工具：只读调查、按方案实现、查看 git diff。"
+                    "本地编码闭环工具：只读调查、按方案实现、查看 git diff、按精确 ID 查看历史会话摘要。"
                     f"单次工具调用最多约 {app.config.timeout} 秒。"
                 ),
             }

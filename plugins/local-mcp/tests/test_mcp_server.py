@@ -56,12 +56,15 @@ class McpServerTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.workdir = Path(self.tmp.name) / "repo"
         self.workdir.mkdir()
+        self.sessions_dir = Path(self.tmp.name) / "sessions"
+        self.sessions_dir.mkdir()
         self.config = mcp_server.LocalMcpConfig(
             host="127.0.0.1",
             port=0,
             workdir=self.workdir,
             timeout=110,
             max_output=1200,
+            sessions_dir=self.sessions_dir,
         )
         self.harness = ServerHarness(self.config)
         self.original_headless = mcp_server.HEADLESS_SCRIPT
@@ -79,6 +82,15 @@ class McpServerTests(unittest.TestCase):
         if params is not None:
             payload["params"] = params
         return self.harness.request("POST", "/mcp", payload, headers=headers)
+
+    def write_session(self, session_id, entries, filename=None):
+        folder = self.sessions_dir / "--home-jones-projects-demo--"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (filename or f"2026-12-25T00-00-00-000Z_{session_id}.jsonl")
+        with path.open("w", encoding="utf-8") as stream:
+            for entry in entries:
+                stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return path
 
     def make_fake_headless(self, body):
         script = Path(self.tmp.name) / "fake-headless.sh"
@@ -171,7 +183,10 @@ class McpServerTests(unittest.TestCase):
         status, headers, body = self.rpc("tools/list")
         self.assertEqual(status, 200)
         tools = body["result"]["tools"]
-        self.assertEqual([tool["name"] for tool in tools], ["investigate", "implement", "get_diff"])
+        self.assertEqual(
+            [tool["name"] for tool in tools],
+            ["investigate", "implement", "get_diff", "read_session"],
+        )
         for tool in tools:
             description = tool["description"]
             one_liner = description.strip().replace("\n", " ")[:58]
@@ -180,8 +195,10 @@ class McpServerTests(unittest.TestCase):
         by_name = {tool["name"]: tool for tool in tools}
         self.assertEqual(by_name["investigate"]["inputSchema"]["required"], ["query"])
         self.assertEqual(by_name["implement"]["inputSchema"]["required"], ["plan"])
+        self.assertEqual(by_name["read_session"]["inputSchema"]["required"], ["session_id"])
         self.assertEqual(by_name["investigate"]["annotations"]["readOnlyHint"], True)
         self.assertEqual(by_name["implement"]["annotations"]["readOnlyHint"], False)
+        self.assertEqual(by_name["read_session"]["annotations"]["readOnlyHint"], True)
 
     def test_invalid_params_return_400_and_minus_32602(self):
         cases = [
@@ -195,6 +212,10 @@ class McpServerTests(unittest.TestCase):
             ("tools/call", {"name": "implement", "arguments": {"plan": "x", "bad": 1}}),
             ("tools/call", {"name": "get_diff", "arguments": {"target": "/etc/passwd"}}),
             ("tools/call", {"name": "get_diff", "arguments": {"target": 123}}),
+            ("tools/call", {"name": "read_session", "arguments": {}}),
+            ("tools/call", {"name": "read_session", "arguments": {"session_id": 123}}),
+            ("tools/call", {"name": "read_session", "arguments": {"session_id": "../etc/passwd"}}),
+            ("tools/call", {"name": "read_session", "arguments": {"session_id": "abc", "extra": 1}}),
             ("tools/call", {"name": "unknown", "arguments": {}}),
             ("tools/call", {"arguments": {}}),
             ("tools/call", {"name": "get_diff", "arguments": []}),
@@ -391,6 +412,221 @@ class McpServerTests(unittest.TestCase):
         result = body["result"]
         self.assertEqual(result["isError"], True)
         self.assertIn("无法读取 git 状态", result["content"][0]["text"])
+
+    def test_read_session_returns_only_controlled_summary(self):
+        self.config.max_output = 12000
+        session_id = "01a2ac46-7247-70e0-97c8-9cea9884e3fd"
+        secret = "real" + "-secret-value-123"
+        tool_secret = "real" + "-tool-secret-456"
+        entries = [
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": "2026-12-25T08:17:07.656Z",
+                "cwd": "/workspace/demo",
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T08:17:08.000Z",
+                "message": {"role": "system", "content": "系统提示不返回"},
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T08:17:09.000Z",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "第一个问题：看登录"},
+                        {"type": "image", "data": "ignored"},
+                    ],
+                },
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T08:17:10.000Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "思考内容不返回"},
+                        {"type": "toolCall", "name": "bash", "arguments": {}},
+                        {"type": "text", "text": "中间过程不返回"},
+                    ],
+                },
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T08:17:11.000Z",
+                "message": {
+                    "role": "toolResult",
+                    "toolName": "bash",
+                    "content": [{"type": "text", "text": tool_secret}],
+                },
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T08:17:12.000Z",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "第二条呢 " + "api_key = '" + secret + "'",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-25T08:17:13.000Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "最终结论：" + "token = '" + secret + "'",
+                        }
+                    ],
+                },
+            },
+        ]
+        self.write_session(session_id, entries)
+        self.write_session(
+            "other-session-id",
+            [
+                {
+                    "type": "session",
+                    "version": 3,
+                    "id": "other-session-id",
+                    "timestamp": "2026-12-25T08:00:00.000Z",
+                    "cwd": "/workspace/other",
+                },
+                {
+                    "type": "message",
+                    "message": {"role": "user", "content": "别的会话内容"},
+                },
+            ],
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "read_session", "arguments": {"session_id": session_id}},
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn(f"会话 ID：{session_id}", text)
+        self.assertIn("工作目录：/workspace/demo", text)
+        self.assertIn("第一个问题：看登录", text)
+        self.assertIn("最终结论：", text)
+        self.assertIn("[已脱敏:secret_assignment]", text)
+        self.assertNotIn(secret, text)
+        self.assertNotIn(tool_secret, text)
+        self.assertNotIn("思考内容不返回", text)
+        self.assertNotIn("中间过程不返回", text)
+        self.assertNotIn("系统提示不返回", text)
+        self.assertNotIn("别的会话内容", text)
+
+    def test_read_session_limits_recent_messages_and_truncates(self):
+        self.config.max_output = 12000
+        session_id = "session-limits-123"
+        entries = [
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": "2026-12-25T08:00:00.000Z",
+                "cwd": "/workspace/demo",
+            }
+        ]
+        for index in range(1, 13):
+            entries.append(
+                {
+                    "type": "message",
+                    "timestamp": f"2026-12-25T08:00:{index:02d}.000Z",
+                    "message": {
+                        "role": "user",
+                        "content": f"用户消息-{index:02d} " + ("A" * 1200),
+                    },
+                }
+            )
+        for index in range(1, 5):
+            entries.append(
+                {
+                    "type": "message",
+                    "timestamp": f"2026-12-25T08:01:{index:02d}.000Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": f"结论-{index:02d} " + ("B" * 1800),
+                    },
+                }
+            )
+        self.write_session(session_id, entries)
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "read_session", "arguments": {"session_id": session_id}},
+        )
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("用户消息：共 12 条，只显示最近 8 条", text)
+        self.assertIn("用户消息-12", text)
+        self.assertIn("用户消息-05", text)
+        self.assertNotIn("用户消息-04", text)
+        self.assertNotIn("用户消息-01", text)
+        self.assertIn("助手结论：共 4 条，只显示最近 3 条", text)
+        self.assertIn("结论-04", text)
+        self.assertIn("结论-02", text)
+        self.assertNotIn("结论-01", text)
+        self.assertIn("[...内容过长，已截断...]", text)
+
+    def test_read_session_not_found_and_missing_dir(self):
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "read_session", "arguments": {"session_id": "missing-session-id"}},
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("找不到会话", result["content"][0]["text"])
+
+        self.config.sessions_dir = Path(self.tmp.name) / "missing-sessions"
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "read_session", "arguments": {"session_id": "missing-session-id"}},
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("找不到历史会话目录", result["content"][0]["text"])
+
+    def test_read_session_blocks_symlink_escape(self):
+        session_id = "symlink-session-id"
+        outside = Path(self.tmp.name) / "outside.jsonl"
+        outside.write_text(
+            json.dumps(
+                {
+                    "type": "session",
+                    "version": 3,
+                    "id": session_id,
+                    "cwd": "/tmp/outside",
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        folder = self.sessions_dir / "--home-jones-projects-demo--"
+        folder.mkdir(parents=True, exist_ok=True)
+        link = folder / f"2026-12-25T00-00-00-000Z_{session_id}.jsonl"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            self.skipTest("当前环境不支持 symlink")
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "read_session", "arguments": {"session_id": session_id}},
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("找不到会话", result["content"][0]["text"])
 
     def test_config_validation(self):
         with self.assertRaises(SystemExit):
