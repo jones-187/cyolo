@@ -12,10 +12,10 @@
 - SSH 私钥不进入镜像或仓库；宿主 SSH 和 Git 配置保持只读挂载。
 - Git 身份和 GitHub SSH 账户仅通过本仓库 `.git/config` 设置，不修改全局 Git/SSH 配置；仓库内不得保存私钥内容。
 - 固定映射根目录及其任意深度子目录都允许启动。未映射 cwd 立即失败，不为 cwd 动态重建容器。
-- 新增挂载或配置项时，先问用户是否为本地专用，再推荐写入对应文件：本地专用写 `pi/docker-compose.override.yml`（不提交），跨机器通用写 `pi/docker-compose.yml`。修改 override 时，判断是否需要同步维护 `pi/docker-compose.yml` 里的注释示例和 README 的挂载说明。
+- 新增挂载或配置项时，先问用户是否为本地专用，再推荐写入对应文件：本地专用写 `pi/docker-compose.override.yml`（不提交），跨机器通用写 `pi/docker-compose.yml`。修改 override 时，判断是否需要同步维护 `pi/docker-compose.yml` 里的注释示例和 README 的挂载说明。判断已有挂载是否本地专用看目录内容：含本机地址、公司内部服务端点、API key/token 或不通用路径的算本地专用，不能只看目录名。
 - 普通启动不隐含构建。Pi 版本不一致立即失败并给出准确更新/应急命令；跳过参数只影响版本检查。
 - 宿主和容器共享 Pi 配置与会话，不恢复已删除的审批扩展，不新增 MCP。生产查询保留人工确认例外。
 - 环境变量使用自动传递加黑名单。只在本次执行中传递，不能生成纳入版本控制的 secret 文件。
 - 只支持终端启动。窄例外：仅允许可选插件 `plugins/agent-gateway/` 通过 `plugins/agent-gateway/bin/cyolo-headless-pi.sh` 用 `docker exec -i --user jones pi_yolo_env pi -p --no-session` 无头调用 `pi`，cwd 仅限 `$HOME/projects` 与 `/tmp`，不经过 `bin/cyolo` 的版本检查。其他无终端支持仍禁止；不要增加自动重试、锁、审批代理或其他未经确认的生产行为。
-- 测试通过 `cyolo` 命令入口验证外部行为，Docker 可作为系统边界替身。真实验证不得执行生产 SQL。
+- 测试通过 `cyolo` 命令入口验证外部行为，Docker 可作为系统边界替身。测试只依赖本仓库，不调用外部仓库脚本或路径。真实验证不得执行生产 SQL。
 - 修改其他仓库时先核对其规范和已有未提交内容，只提交本次必要修改。
