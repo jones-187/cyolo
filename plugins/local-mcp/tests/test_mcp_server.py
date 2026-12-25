@@ -1,4 +1,5 @@
 import http.client
+import io
 import json
 import os
 import stat
@@ -7,6 +8,8 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
+from datetime import datetime, timezone
 from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -185,7 +188,7 @@ class McpServerTests(unittest.TestCase):
         tools = body["result"]["tools"]
         self.assertEqual(
             [tool["name"] for tool in tools],
-            ["investigate", "implement", "get_diff", "read_session"],
+            ["investigate", "implement", "get_diff", "read_session", "list_sessions"],
         )
         for tool in tools:
             description = tool["description"]
@@ -204,6 +207,24 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(by_name["investigate"]["annotations"]["readOnlyHint"], True)
         self.assertEqual(by_name["implement"]["annotations"]["readOnlyHint"], False)
         self.assertEqual(by_name["read_session"]["annotations"]["readOnlyHint"], True)
+        list_schema = by_name["list_sessions"]["inputSchema"]
+        self.assertEqual(list_schema["additionalProperties"], False)
+        self.assertNotIn("required", list_schema)
+        limit_schema = list_schema["properties"]["limit"]
+        self.assertEqual(limit_schema["type"], "integer")
+        self.assertEqual(limit_schema["default"], 10)
+        self.assertEqual(limit_schema["minimum"], 1)
+        self.assertEqual(limit_schema["maximum"], 30)
+        self.assertEqual(list_schema["properties"]["cwd"]["type"], "string")
+        self.assertEqual(
+            by_name["list_sessions"]["annotations"],
+            {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": False,
+            },
+        )
 
     def test_invalid_params_return_400_and_minus_32602(self):
         cases = [
@@ -222,6 +243,12 @@ class McpServerTests(unittest.TestCase):
             ("tools/call", {"name": "read_session", "arguments": {"session_id": "../etc/passwd"}}),
             ("tools/call", {"name": "read_session", "arguments": {"session_id": "abc", "include_summary": "yes"}}),
             ("tools/call", {"name": "read_session", "arguments": {"session_id": "abc", "extra": 1}}),
+            ("tools/call", {"name": "list_sessions", "arguments": {"limit": 0}}),
+            ("tools/call", {"name": "list_sessions", "arguments": {"limit": 31}}),
+            ("tools/call", {"name": "list_sessions", "arguments": {"limit": True}}),
+            ("tools/call", {"name": "list_sessions", "arguments": {"limit": "10"}}),
+            ("tools/call", {"name": "list_sessions", "arguments": {"cwd": 123}}),
+            ("tools/call", {"name": "list_sessions", "arguments": {"extra": 1}}),
             ("tools/call", {"name": "unknown", "arguments": {}}),
             ("tools/call", {"arguments": {}}),
             ("tools/call", {"name": "get_diff", "arguments": []}),
@@ -761,6 +788,186 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(result["isError"], True)
         self.assertIn("找不到会话", result["content"][0]["text"])
 
+    def test_list_sessions_orders_limits_filters_and_redacts(self):
+        self.config.max_output = 12000
+        base = 1790000000
+        secret = "real" + "-secret-value-xyz"
+        old_path = self.write_session(
+            "session-old",
+            [
+                {
+                    "type": "session",
+                    "id": "session-old",
+                    "cwd": "/workspace/cyolo",
+                },
+                {"type": "message", "message": {"role": "user", "content": "旧会话首句"}},
+            ],
+        )
+        mid_path = self.write_session(
+            "session-mid",
+            [
+                {
+                    "type": "session",
+                    "id": "session-mid",
+                    "cwd": "/workspace/laser",
+                },
+                {"type": "message", "message": {"role": "user", "content": "中间会话首句"}},
+            ],
+        )
+        new_path = self.write_session(
+            "session-new",
+            [
+                {
+                    "type": "session",
+                    "id": "session-new",
+                    "cwd": "/workspace/cyolo/plugins/local-mcp",
+                },
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": "新会话首句 " + "token = '" + secret + "'",
+                    },
+                },
+            ],
+        )
+        os.utime(old_path, (base - 300, base - 300))
+        os.utime(mid_path, (base - 200, base - 200))
+        os.utime(new_path, (base - 100, base - 100))
+
+        status, headers, body = self.rpc(
+            "tools/call", {"name": "list_sessions", "arguments": {}}
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("共匹配 3 条", text)
+        self.assertLess(text.index("session-new"), text.index("session-mid"))
+        self.assertLess(text.index("session-mid"), text.index("session-old"))
+        expected_time = datetime.fromtimestamp(
+            base - 100, tz=timezone.utc
+        ).isoformat(timespec="seconds")
+        self.assertIn(expected_time, text)
+        self.assertIn("新会话首句", text)
+        self.assertNotIn(secret, text)
+        self.assertIn("[已脱敏:secret_assignment]", text)
+
+        status, headers, body = self.rpc(
+            "tools/call", {"name": "list_sessions", "arguments": {"limit": 1}}
+        )
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("共匹配 3 条", text)
+        self.assertIn("session-new", text)
+        self.assertNotIn("session-mid", text)
+        self.assertNotIn("session-old", text)
+
+        status, headers, body = self.rpc(
+            "tools/call",
+            {
+                "name": "list_sessions",
+                "arguments": {"cwd": "/workspace/cyolo"},
+            },
+        )
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("共匹配 2 条", text)
+        self.assertIn("session-new", text)
+        self.assertIn("session-old", text)
+        self.assertNotIn("session-mid", text)
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            status, headers, body = self.rpc(
+                "tools/call",
+                {"name": "list_sessions", "arguments": {"cwd": "CYOLO"}},
+            )
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("共匹配 2 条", text)
+        self.assertIn("session-new", text)
+        self.assertIn("session-old", text)
+        self.assertNotIn("session-mid", text)
+        logs = [line for line in stderr.getvalue().splitlines() if " audit " in line]
+        self.assertTrue(logs)
+        self.assertIn("tool=list_sessions", logs[-1])
+        self.assertIn("target=CYOLO", logs[-1])
+
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "list_sessions", "arguments": {"cwd": "LASER"}},
+        )
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("共匹配 1 条", text)
+        self.assertIn("session-mid", text)
+        self.assertNotIn("session-new", text)
+
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "list_sessions", "arguments": {"cwd": "不存在的关键词"}},
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        self.assertIn("没有找到", result["content"][0]["text"])
+
+    def test_list_sessions_skips_symlink_outside_sessions_dir(self):
+        self.config.max_output = 12000
+        inside = self.write_session(
+            "inside-list-session",
+            [
+                {
+                    "type": "session",
+                    "id": "inside-list-session",
+                    "cwd": "/workspace/demo",
+                },
+                {"type": "message", "message": {"role": "user", "content": "正常会话"}},
+            ],
+        )
+        os.utime(inside, (1000000, 1000000))
+        outside = Path(self.tmp.name) / "outside-list.jsonl"
+        outside.write_text(
+            json.dumps(
+                {
+                    "type": "session",
+                    "id": "outside-list-session",
+                    "cwd": "/tmp/outside",
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "message", "message": {"role": "user", "content": "目录外会话"}},
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        link = self.sessions_dir / "2026-12-25T00-00-00-000Z_outside-list-session.jsonl"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            self.skipTest("当前环境不支持 symlink")
+        status, headers, body = self.rpc(
+            "tools/call", {"name": "list_sessions", "arguments": {}}
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("inside-list-session", text)
+        self.assertIn("正常会话", text)
+        self.assertNotIn("outside-list-session", text)
+        self.assertNotIn("目录外会话", text)
+
+    def test_list_sessions_missing_sessions_dir(self):
+        self.config.sessions_dir = Path(self.tmp.name) / "missing-list-sessions"
+        status, headers, body = self.rpc(
+            "tools/call", {"name": "list_sessions", "arguments": {}}
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("找不到历史会话目录", result["content"][0]["text"])
+
     def test_finalize_output_keeps_redaction_note_within_limit(self):
         self.config.max_output = 220
         app = mcp_server.LocalMcpApp(self.config)
@@ -784,6 +991,170 @@ class McpServerTests(unittest.TestCase):
             mcp_server.build_config(
                 mcp_server.parse_args(["--max-output", "10"])
             )
+
+    def test_parse_args_defaults_to_loopback(self):
+        args = mcp_server.parse_args([])
+        self.assertEqual(args.host, "127.0.0.1")
+        self.assertEqual(args.port, 3006)
+
+    def test_auth_token_requires_bearer_except_ping(self):
+        config = mcp_server.LocalMcpConfig(
+            host="127.0.0.1",
+            port=0,
+            workdir=self.workdir,
+            timeout=110,
+            max_output=1200,
+            sessions_dir=self.sessions_dir,
+            auth_token="unit-test-token-value",
+        )
+        harness = ServerHarness(config)
+        try:
+            status, headers, body = harness.request(
+                "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body["result"], {})
+
+            status, headers, body = harness.request(
+                "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            )
+            self.assertEqual(status, 401)
+            self.assertNotIn("unit-test-token-value", json.dumps(body))
+
+            status, headers, body = harness.request(
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers={"Authorization": "Bearer wrong-token"},
+            )
+            self.assertEqual(status, 401)
+
+            status, headers, body = harness.request(
+                "POST",
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers={"Authorization": "Bearer unit-test-token-value"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(body["result"]["tools"]), 5)
+
+            status, headers, body = harness.request(
+                "POST",
+                "/mcp",
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "get_diff", "arguments": {}},
+                },
+            )
+            self.assertEqual(status, 401)
+
+            status, headers, body = harness.request(
+                "OPTIONS",
+                "/mcp",
+                headers={
+                    "Origin": "chrome-extension://abcdefghijklmnop",
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            self.assertEqual(status, 204)
+            self.assertIn("Authorization", headers.get("Access-Control-Allow-Headers", ""))
+        finally:
+            harness.close()
+
+    def test_implement_concurrent_call_is_rejected_without_blocking(self):
+        marker = Path(self.tmp.name) / "implement-once"
+        self.make_fake_headless(
+            f'if [ ! -f "{marker}" ]; then\n'
+            f'  touch "{marker}"\n'
+            "  sleep 1\n"
+            "fi\n"
+            "cat >/dev/null\n"
+            "printf '实现完成\\n'\n"
+        )
+        first_result = {}
+
+        def run_first():
+            first_result["value"] = self.rpc(
+                "tools/call",
+                {"name": "implement", "arguments": {"plan": "并发测试方案"}},
+            )
+
+        worker = threading.Thread(target=run_first)
+        worker.start()
+        deadline = time.monotonic() + 2
+        while not self.harness.server.app._implement_lock.locked():
+            if time.monotonic() > deadline:
+                self.fail("第一个 implement 没有及时进入执行状态")
+            time.sleep(0.01)
+
+        started = time.monotonic()
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "implement", "arguments": {"plan": "第二个并发方案"}},
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"]["isError"], True)
+        self.assertEqual(
+            body["result"]["content"][0]["text"],
+            "当前已有 implement 修改任务正在执行，请等待完成后再试。",
+        )
+        self.assertLess(elapsed, 0.8)
+
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(first_result["value"][0], 200)
+        self.assertEqual(first_result["value"][2]["result"]["isError"], False)
+
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "implement", "arguments": {"plan": "锁释放后的方案"}},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"]["isError"], False)
+        self.assertIn("实现完成", body["result"]["content"][0]["text"])
+
+    def test_tool_call_audit_log_contains_fields_and_hides_prompt(self):
+        self.make_fake_headless(
+            "cat >/dev/null\n"
+            "printf 'password = \"real-password-123\"\\n'\n"
+        )
+        secret_query = "审计机密查询内容XYZ"
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            status, headers, body = self.rpc(
+                "tools/call",
+                {"name": "investigate", "arguments": {"query": secret_query}},
+            )
+        self.assertEqual(status, 200)
+        logs = [line for line in stderr.getvalue().splitlines() if " audit " in line]
+        self.assertTrue(logs)
+        line = logs[-1]
+        self.assertIn("tool=investigate", line)
+        self.assertIn("target=-", line)
+        self.assertIn("status=ok", line)
+        self.assertIn("redacted=1", line)
+        self.assertIn("ms=", line)
+        self.assertNotIn(secret_query, line)
+        self.assertNotIn("real-password-123", line)
+
+        secret_plan = "机密实现方案PLANXYZ"
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            status, headers, body = self.rpc(
+                "tools/call",
+                {"name": "implement", "arguments": {"plan": secret_plan}},
+            )
+        self.assertEqual(status, 200)
+        logs = [line for line in stderr.getvalue().splitlines() if " audit " in line]
+        self.assertTrue(logs)
+        line = logs[-1]
+        self.assertIn("tool=implement", line)
+        self.assertIn("target=-", line)
+        self.assertIn("ms=", line)
+        self.assertNotIn(secret_plan, line)
 
     def test_run_process_timeout_kills_process_group(self):
         started = time.monotonic()

@@ -11,7 +11,7 @@ Group=YOUR_USER
 WorkingDirectory=%h/projects/cyolo/plugins/local-mcp
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 ExecStart=%h/projects/cyolo/plugins/local-mcp/bin/cyolo-local-mcp \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 3006 \
   --workdir %h/projects \
   --timeout 110

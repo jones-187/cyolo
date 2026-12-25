@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """cyolo local MCP Server（Streamable HTTP）。
 
-给 MCP SuperAssistant G 提供四个受控工具：investigate、implement、get_diff、read_session。
-服务跑在宿主；investigate、implement 通过 docker exec 进 pi_yolo_env 执行无头 Pi，
-get_diff 在宿主执行只读 git，read_session 只按精确 ID 读取历史 Pi 会话摘要，
-并可选调用一次无头 Pi 生成会话总结。
+给 MCP SuperAssistant G 提供五个受控工具：investigate、implement、get_diff、
+read_session、list_sessions。服务跑在宿主；investigate、implement 通过 docker exec
+进 pi_yolo_env 执行无头 Pi，get_diff 在宿主执行只读 git，read_session 只按精确 ID
+读取历史 Pi 会话摘要，并可选调用一次无头 Pi 生成会话总结；list_sessions 只读列出
+最近历史会话摘要。
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import hmac
 from collections import deque
 import json
 import os
@@ -52,6 +54,10 @@ MAX_ASSISTANT_MESSAGES = 5
 MAX_ASSISTANT_CHARS = 600
 MAX_SUMMARY_CHARS = 1200
 MAX_DIGEST_CHARS = 24000
+DEFAULT_LIST_LIMIT = 10
+MAX_LIST_LIMIT = 30
+MAX_LIST_FILES = 200
+MAX_FIRST_MESSAGE_CHARS = 120
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 HEADLESS_SCRIPT = PLUGIN_DIR / "bin" / "cyolo-local-mcp-headless-pi.sh"
@@ -456,6 +462,7 @@ class LocalMcpConfig:
         max_output: int,
         container: str = CONTAINER_NAME,
         sessions_dir: Path | None = None,
+        auth_token: str | None = None,
     ):
         self.host = host
         self.port = port
@@ -463,6 +470,7 @@ class LocalMcpConfig:
         self.timeout = timeout
         self.max_output = max_output
         self.container = container
+        self.auth_token = auth_token or None
         self.sessions_dir = (
             Path(sessions_dir).expanduser()
             if sessions_dir is not None
@@ -475,6 +483,8 @@ class LocalMcpConfig:
 class LocalMcpApp:
     def __init__(self, config: LocalMcpConfig):
         self.config = config
+        self._implement_lock = threading.Lock()
+        self._local = threading.local()
 
     def tool_definitions(self) -> list[dict]:
         timeout = self.config.timeout
@@ -587,13 +597,56 @@ class LocalMcpApp:
                     "openWorldHint": False,
                 },
             },
+            {
+                "name": "list_sessions",
+                "description": (
+                    f"列出最近历史 Pi 会话摘要；单次最多约 {timeout} 秒，通常很快。"
+                    "按修改时间倒序返回会话 ID、更新时间、工作目录和首句摘要；"
+                    "可选 limit 控制条数，可选 cwd 按工作目录路径或关键词过滤。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_LIST_LIMIT,
+                            "default": DEFAULT_LIST_LIMIT,
+                            "description": (
+                                f"可选；返回会话条数，默认 {DEFAULT_LIST_LIMIT}，"
+                                f"范围 1~{MAX_LIST_LIMIT}"
+                            ),
+                        },
+                        "cwd": {
+                            "type": "string",
+                            "description": (
+                                "可选；按工作目录过滤。绝对路径或 ~ 开头按该目录及其子目录匹配，"
+                                "其他值按忽略大小写的子串匹配"
+                            ),
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+                "annotations": {
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "idempotentHint": True,
+                    "openWorldHint": False,
+                },
+            },
         ]
 
-    def finalize_output(self, text: str) -> str:
+    def finalize_output_with_count(self, text: str) -> tuple[str, int]:
         redacted, count = redact_text(text)
         note = f"\n\n[敏感信息已自动脱敏 {count} 处]" if count else ""
         limit = max(0, self.config.max_output - len(note))
-        return truncate_text(redacted, limit) + note
+        return truncate_text(redacted, limit) + note, count
+
+    def finalize_output(self, text: str) -> str:
+        return self.finalize_output_with_count(text)[0]
+
+    def _set_exit_code(self, value: str) -> None:
+        self._local.exit_code = value
 
     def run_headless(self, mode: str, workdir: Path, prompt: str) -> tuple[str, bool]:
         script = HEADLESS_SCRIPT
@@ -614,6 +667,7 @@ class LocalMcpApp:
             timeout=self.config.timeout + 5,
             env=os.environ.copy(),
         )
+        self._set_exit_code("124" if result.timed_out else str(result.returncode))
         if result.timed_out or result.returncode == 124:
             partial = result.stdout.strip() or result.stderr.strip()
             text = f"工具调用超过约 {self.config.timeout} 秒上限，已在容器内终止。"
@@ -631,9 +685,11 @@ class LocalMcpApp:
     def run_git(
         self, workdir: Path, args: list[str], *, timeout: float = GIT_TIMEOUT
     ) -> ProcessResult:
-        return run_process(
+        result = run_process(
             ["git", *args], input_text=None, timeout=timeout, cwd=workdir
         )
+        self._set_exit_code("124" if result.timed_out else str(result.returncode))
+        return result
 
     def investigate(self, args: dict) -> tuple[str, bool]:
         reject_unknown_fields(args, {"query", "scope"})
@@ -673,6 +729,14 @@ class LocalMcpApp:
     def implement(self, args: dict) -> tuple[str, bool]:
         reject_unknown_fields(args, {"plan"})
         plan = validate_string(args, "plan", required=True, max_len=16000, allow_control=True)
+        if not self._implement_lock.acquire(blocking=False):
+            return "当前已有 implement 修改任务正在执行，请等待完成后再试。", True
+        try:
+            return self._run_implement(plan)
+        finally:
+            self._implement_lock.release()
+
+    def _run_implement(self, plan: str) -> tuple[str, bool]:
         workdir = self.config.workdir
         prompt = (
             "你是本地代码实现助手。按下面方案修改代码并运行相关测试。\n"
@@ -867,29 +931,258 @@ class LocalMcpApp:
                 pi_summary = self.generate_session_summary(session_id, data)
         return render_session_summary(session_id, data, pi_summary), False
 
-    def call_tool(self, name: str, arguments: dict) -> dict:
-        if not isinstance(arguments, dict):
-            raise InvalidParams("arguments 必须是对象")
-        handlers = {
-            "investigate": self.investigate,
-            "implement": self.implement,
-            "get_diff": self.get_diff,
-            "read_session": self.read_session,
-        }
-        handler = handlers.get(name)
-        if handler is None:
-            raise InvalidParams(f"未知工具：{name}")
+    def _read_session_list_entry(self, path: Path) -> dict | None:
+        header_seen = False
+        header_id = None
+        cwd = "-"
+        first_message = ""
+        found_user = False
         try:
-            text, is_error = handler(arguments)
-        except InvalidParams:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 工具失败要返回给调用方
-            text = f"工具执行异常：{type(exc).__name__}"
-            is_error = True
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                for raw_line in stream:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    if entry.get("type") == "session":
+                        if not header_seen:
+                            header_seen = True
+                            recorded_id = entry.get("id")
+                            if (
+                                isinstance(recorded_id, str)
+                                and SESSION_ID_RE.fullmatch(recorded_id)
+                            ):
+                                header_id = recorded_id
+                            raw_cwd = entry.get("cwd")
+                            if isinstance(raw_cwd, str) and raw_cwd.strip():
+                                cwd = raw_cwd.strip()
+                        if found_user:
+                            break
+                        continue
+                    if found_user or entry.get("type") != "message":
+                        continue
+                    message = entry.get("message")
+                    if not isinstance(message, dict) or message.get("role") != "user":
+                        continue
+                    text = extract_session_text(message.get("content")).strip()
+                    if not text:
+                        continue
+                    first_message = text
+                    found_user = True
+                    if header_seen:
+                        break
+        except OSError:
+            return None
+
+        session_id = header_id
+        if session_id is None:
+            stem = path.name[: -len(".jsonl")]
+            match = re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(.+)", stem
+            )
+            candidate_id = match.group(1) if match else stem
+            if SESSION_ID_RE.fullmatch(candidate_id):
+                session_id = candidate_id
+        if session_id is None:
+            return None
+
+        normalized = re.sub(r"\s+", " ", first_message).strip()
+        if normalized:
+            normalized = normalized[:MAX_FIRST_MESSAGE_CHARS]
+        else:
+            normalized = "（无用户消息）"
         return {
-            "content": [{"type": "text", "text": self.finalize_output(text)}],
-            "isError": bool(is_error),
+            "session_id": session_id,
+            "cwd": cwd,
+            "first_message": normalized,
         }
+
+    @staticmethod
+    def _normalize_cwd_path(raw: str) -> Path:
+        candidate = Path(raw).expanduser()
+        try:
+            return candidate.resolve(strict=False)
+        except OSError:
+            return Path(os.path.normpath(str(candidate)))
+
+    def _cwd_matcher(self, cwd_filter: str | None):
+        if not cwd_filter:
+            return lambda _cwd: True
+        if os.path.isabs(cwd_filter) or cwd_filter.startswith("~"):
+            target = self._normalize_cwd_path(cwd_filter)
+
+            def match_directory(cwd: str) -> bool:
+                if not cwd or cwd == "-":
+                    return False
+                value = self._normalize_cwd_path(cwd)
+                return value == target or target in value.parents
+
+            return match_directory
+        needle = cwd_filter.lower()
+
+        def match_keyword(cwd: str) -> bool:
+            return bool(cwd) and cwd != "-" and needle in cwd.lower()
+
+        return match_keyword
+
+    def list_sessions(self, args: dict) -> tuple[str, bool]:
+        reject_unknown_fields(args, {"limit", "cwd"})
+        limit = args.get("limit", DEFAULT_LIST_LIMIT)
+        if limit is None:
+            limit = DEFAULT_LIST_LIMIT
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise InvalidParams("limit 必须是整数")
+        if not 1 <= limit <= MAX_LIST_LIMIT:
+            raise InvalidParams(f"limit 必须在 1 到 {MAX_LIST_LIMIT} 之间")
+        cwd_filter = validate_string(args, "cwd", required=False, max_len=500)
+
+        sessions_root = self.config.sessions_dir
+        if not sessions_root.is_dir():
+            return "找不到历史会话目录，无法列出。", True
+        try:
+            root = sessions_root.resolve()
+        except OSError:
+            return "历史会话目录无法访问。", True
+
+        candidates = []
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for name in filenames:
+                if not name.endswith(".jsonl"):
+                    continue
+                candidate = Path(dirpath) / name
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if resolved != root and root not in resolved.parents:
+                    continue
+                if not resolved.is_file():
+                    continue
+                try:
+                    mtime = resolved.stat().st_mtime
+                except OSError:
+                    continue
+                candidates.append((mtime, resolved))
+        if not candidates:
+            return "历史会话目录里没有可用的会话文件。", False
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        matcher = self._cwd_matcher(cwd_filter)
+
+        total_matches = 0
+        rows = []
+        for mtime, path in candidates[:MAX_LIST_FILES]:
+            item = self._read_session_list_entry(path)
+            if item is None:
+                continue
+            if not matcher(item["cwd"]):
+                continue
+            total_matches += 1
+            if len(rows) < limit:
+                rows.append((mtime, item))
+        if total_matches == 0:
+            if cwd_filter:
+                return f"没有找到工作目录匹配“{cwd_filter}”的历史会话。", False
+            return "没有找到可用的历史会话。", False
+
+        lines = [
+            f"历史会话：共匹配 {total_matches} 条，按更新时间倒序显示最近 {len(rows)} 条。"
+        ]
+        if len(candidates) > MAX_LIST_FILES:
+            lines.append(f"（只扫描最近 {MAX_LIST_FILES} 个会话文件）")
+        for mtime, item in rows:
+            stamp = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(
+                timespec="seconds"
+            )
+            lines.append(
+                f"- {item['session_id']} | {stamp} | {item['cwd']} | {item['first_message']}"
+            )
+        if total_matches > len(rows):
+            lines.append(
+                f"另外还有 {total_matches - len(rows)} 条未显示；可提高 limit 或按 cwd 过滤。"
+            )
+        return "\n".join(lines), False
+
+    def _audit_target(self, name: str, arguments) -> str:
+        if not isinstance(arguments, dict):
+            return "-"
+        if name == "read_session":
+            value = arguments.get("session_id")
+        elif name == "get_diff":
+            value = arguments.get("target")
+        elif name == "list_sessions":
+            value = arguments.get("cwd")
+        else:
+            return "-"
+        if isinstance(value, str) and value.strip():
+            return self._sanitize_log_field(value.strip())
+        return "-"
+
+    @staticmethod
+    def _sanitize_log_field(value: str, limit: int = 200) -> str:
+        cleaned = re.sub(r"[\s\x00-\x1f\x7f]+", "_", value)
+        return cleaned[:limit] or "-"
+
+    def _audit_log(
+        self,
+        tool: str,
+        target: str,
+        status: str,
+        exit_code: str,
+        redacted: int,
+        elapsed_ms: int,
+    ) -> None:
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        sys.stderr.write(
+            f"{stamp} audit tool={self._sanitize_log_field(tool)} "
+            f"target={target} status={status} exit={exit_code} "
+            f"redacted={redacted} ms={elapsed_ms}\n"
+        )
+        sys.stderr.flush()
+
+    def call_tool(self, name: str, arguments: dict) -> dict:
+        started = time.monotonic()
+        self._local.exit_code = None
+        tool_label = name if isinstance(name, str) and name else "-"
+        target = self._audit_target(name, arguments)
+        status = "error"
+        redacted_count = 0
+        try:
+            if not isinstance(arguments, dict):
+                raise InvalidParams("arguments 必须是对象")
+            handlers = {
+                "investigate": self.investigate,
+                "implement": self.implement,
+                "get_diff": self.get_diff,
+                "read_session": self.read_session,
+                "list_sessions": self.list_sessions,
+            }
+            handler = handlers.get(name)
+            if handler is None:
+                raise InvalidParams(f"未知工具：{name}")
+            try:
+                text, is_error = handler(arguments)
+            except InvalidParams:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 工具失败要返回给调用方
+                text = f"工具执行异常：{type(exc).__name__}"
+                is_error = True
+            output, redacted_count = self.finalize_output_with_count(text)
+            status = "error" if is_error else "ok"
+            return {
+                "content": [{"type": "text", "text": output}],
+                "isError": bool(is_error),
+            }
+        finally:
+            exit_code = getattr(self._local, "exit_code", None) or "-"
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            self._audit_log(
+                tool_label, target, status, exit_code, redacted_count, elapsed_ms
+            )
 
 
 def json_rpc_result(message_id, result):
@@ -930,7 +1223,7 @@ def handle_rpc_message(app: LocalMcpApp, message) -> tuple[dict | None, int, dic
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "本地编码闭环工具：只读调查、按方案实现、查看 git diff、按精确 ID 查看历史会话摘要。"
+                    "本地编码闭环工具：只读调查、按方案实现、查看 git diff、按精确 ID 查看历史会话摘要、列出最近历史会话。"
                     f"单次工具调用最多约 {app.config.timeout} 秒。"
                 ),
             }
@@ -1051,6 +1344,26 @@ class McpRequestHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         return "/mcp" if path in ("/", "/mcp", "/mcp/") else path
 
+    def _authorized(self) -> bool:
+        token = self.server.app.config.auth_token
+        if not token:
+            return True
+        header = self.headers.get("Authorization")
+        if not isinstance(header, str):
+            return False
+        return hmac.compare_digest(header, f"Bearer {token}")
+
+    @staticmethod
+    def _payload_is_ping(payload) -> bool:
+        if isinstance(payload, dict):
+            return payload.get("method") == "ping"
+        if isinstance(payload, list) and payload:
+            return all(
+                isinstance(item, dict) and item.get("method") == "ping"
+                for item in payload
+            )
+        return False
+
     def do_OPTIONS(self):
         self._start_timer()
         if not self._origin_allowed():
@@ -1104,10 +1417,18 @@ class McpRequestHandler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
+            if not self._authorized():
+                self.close_connection = True
+                self._send_json(401, json_rpc_error(None, -32001, "Unauthorized"))
+                return
             self._send_json(
                 400,
                 json_rpc_error(None, -32700, "Parse error"),
             )
+            return
+        if not self._payload_is_ping(payload) and not self._authorized():
+            self.close_connection = True
+            self._send_json(401, json_rpc_error(None, -32001, "Unauthorized"))
             return
 
         extra_headers: dict[str, str] = {}
@@ -1138,8 +1459,13 @@ class McpRequestHandler(BaseHTTPRequestHandler):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="cyolo local MCP Server")
-    parser.add_argument("--host", default="0.0.0.0", help="监听地址，默认 0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认 127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="监听端口，默认 3006")
+    parser.add_argument(
+        "--token-file",
+        default=None,
+        help="可选；读取 Bearer Token 的文件路径，优先于 CYOLO_LOCAL_MCP_TOKEN",
+    )
     parser.add_argument(
         "--workdir",
         default=str(Path.home() / "projects"),
@@ -1157,7 +1483,18 @@ def parse_args(argv=None):
         default=DEFAULT_MAX_OUTPUT,
         help=f"单次工具输出最大字符数，默认 {DEFAULT_MAX_OUTPUT}",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    token = None
+    if args.token_file:
+        try:
+            token = Path(args.token_file).expanduser().read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise SystemExit(f"无法读取 token 文件：{args.token_file}（{exc}）") from None
+    else:
+        env_token = os.environ.get("CYOLO_LOCAL_MCP_TOKEN", "")
+        token = env_token.strip() if env_token else ""
+    args.auth_token = token or None
+    return args
 
 
 def build_config(args) -> LocalMcpConfig:
@@ -1185,6 +1522,7 @@ def build_config(args) -> LocalMcpConfig:
         workdir=workdir,
         timeout=args.timeout,
         max_output=args.max_output,
+        auth_token=getattr(args, "auth_token", None),
     )
 
 

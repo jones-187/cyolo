@@ -48,7 +48,7 @@ Group=$TARGET_GROUP
 WorkingDirectory=$REPO_DIR/plugins/local-mcp
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 Environment="HOME=$TARGET_HOME"
-ExecStart=$ENTRY --host 0.0.0.0 --port $PORT --workdir $WORKDIR --timeout 110
+ExecStart=$ENTRY --host 127.0.0.1 --port $PORT --workdir $WORKDIR --timeout 110
 Restart=always
 RestartSec=5
 
