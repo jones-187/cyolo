@@ -43,7 +43,7 @@ cyolo pi --allow-version-mismatch
 | cyolo 项目根目录 | 相同绝对路径 | 读写 |
 | `$HOME/.pi`、`$HOME/.codex`、`$HOME/.m2` | 相同绝对路径 | 读写 |
 | `$HOME/.agents` | 相同绝对路径 | 读写 |
-| 宿主 `.agents/skills/modsearch` 软链解析出的包目录、`$HOME/.modsearch` | 相同绝对路径 | 只读 |
+| 宿主 `.agents/skills/modsearch` 软链解析出的包目录 | 相同绝对路径 | 只读 |
 | `$HOME/.ssh`、`$HOME/.gitconfig`、`$HOME/.githooks` | 相同绝对路径 | 只读 |
 | `$HOME/.sdkman`、`/opt/java`、`/opt/maven` | 相同绝对路径；`/opt` 下是宿主 sdkman 的 current 版本 | 只读 |
 
@@ -108,7 +108,7 @@ cyolo() { "/你的克隆位置/bin/cyolo" "$@"; }
 
 保存后运行 `source ~/.bashrc`，或重新打开终端。裸 `cyolo` 和 `cyolo pi` 都会启动 Pi。裸 `cyolo` 的默认行为已经从旧入口改为 Pi，旧 Claude/Codex 入口使用 `cc`、`claude`、`cx` 或 `codex`。
 
-modsearch 使用宿主已有包和配置。构建或首次创建容器时，入口解析 `$HOME/.agents/skills/modsearch` 软链，读取包目录路径并把它以只读方式挂载；容器内的 `/usr/local/bin/modsearch` 指向该包的 `dist/main.js`。`$HOME/.modsearch` 也只读挂载，配置内容和 secret 不写入镜像、命令行或日志。
+modsearch 使用宿主已有包和配置。构建或首次创建容器时，入口解析 `$HOME/.agents/skills/modsearch` 软链，读取包目录路径并把它以只读方式挂载；容器内的 `/usr/local/bin/modsearch` 指向该包的 `dist/main.js`。`$HOME/.modsearch` 含搜索服务 API key，属于本地专用配置，写在 `pi/docker-compose.override.yml` 只读挂载；配置内容和 secret 不写入镜像、命令行或日志。
 
 共享 `.pi` 配置和会话目录会让多个终端看到同一状态；同时修改同一会话或配置时没有隔离保证。生产 MySQL 查询仍保留 MCP 的人工文字确认，这是无人值守流程中的明确例外。
 

@@ -14,7 +14,6 @@ import tomllib
 SERVERS = (
     "public-cloud-log-diagnostics",
     "mysql-query-diagnostics",
-    "zentao-bug-ops",
     "grafana-test",
     "grafana-prod",
 )
