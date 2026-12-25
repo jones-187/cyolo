@@ -2,7 +2,7 @@
 """给容器内的 Pi 进程标上宿主侧是否还有终端。
 
 读 scripts/list_pi_processes.py 的制表符输出（标准输入），扫描宿主 /proc 里的
-docker exec 客户端，按起始时刻配对，输出同样的行并追加一列：在 / 已断 / 多个。
+docker exec 客户端，按起始时刻配对，输出同样的行并追加一列：连着 / 已断 / 多个。
 第一行固定输出 #clients=<客户端个数>。
 
 判据是「谁还在拉这个终端」：容器里的 pty 主端由 Docker 守护进程持有，孤儿和活会话
@@ -64,7 +64,7 @@ def classify(process_start, clients, tolerance=TOLERANCE_SECONDS):
         return "已断"
     if len(matched) > 1:
         return "多个"
-    return "在"
+    return "连着"
 
 
 def main():

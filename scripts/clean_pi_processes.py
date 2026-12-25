@@ -3,8 +3,8 @@
 
 由 cyolo clean 经标准输入送进容器执行，参数是制表符无关的“PID:起始时间戳”。
 发送信号前按启动时间核对 PID，起始时间对不上（已退出或被复用）就不发信号。
-输出每行一个“结果<TAB>PID”：gone 处理前已退出，term 已发 SIGTERM，
-kill 超时后已发 SIGKILL，stuck 发 SIGKILL 后仍未退出。
+输出每行一个“结果<TAB>PID”：gone 处理前已退出，term 收到 SIGTERM 后退出，
+kill 超时后被 SIGKILL 强制结束，stuck 强制结束后仍未退出。
 """
 
 import os
@@ -96,7 +96,8 @@ def main():
                 break
             time.sleep(POLL_SECONDS)
 
-    for outcome, pids in (("gone", gone), ("term", termed), ("kill", forced), ("stuck", stuck)):
+    exited = [pid for pid in termed if pid not in forced and pid not in stuck]
+    for outcome, pids in (("gone", gone), ("term", exited), ("kill", forced), ("stuck", stuck)):
         for pid in pids:
             print(f"{outcome}\t{pid}")
 

@@ -315,15 +315,16 @@ class CyoloCliTests(unittest.TestCase):
         self.assertIn("111", result.stdout)
         self.assertIn("429", result.stdout)
         self.assertIn("2 个 Pi 进程", result.stdout)
-        self.assertIn("宿主侧 docker exec 客户端", result.stdout)
+        self.assertIn("宿主上对应的终端有", result.stdout)
         self.assertIn("终端 已断", result.stdout)
         self.assertNotIn("#clients=", result.stdout)
         # 清理完必须返回，不能再落到 exec pi 的分支。
         self.assertFalse(any(c[:1] == ["exec"] and "-it" in c for c in calls))
         kill = next(c for c in calls if c[:1] == ["exec"] and "python3" in c and c[-1] != "-")
         self.assertEqual(kill[kill.index("-") + 1:], ["111:1000000000", "222:1000000100"])
-        self.assertIn("已发送 SIGTERM：111 222", result.stdout)
-        self.assertIn("全部目标 Pi 进程已终止", result.stdout)
+        self.assertIn("PID 111 已退出。", result.stdout)
+        self.assertIn("PID 222 已退出。", result.stdout)
+        self.assertIn("Pi 进程已全部结束。", result.stdout)
 
     def test_clean_escalates_to_sigkill_when_process_ignores_sigterm(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n222\t2026-10-29 01:44\t5 天\t465\t1000000100\n"
@@ -333,9 +334,9 @@ class CyoloCliTests(unittest.TestCase):
             stdin_text="yes\n", tty=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("已发送 SIGTERM：111", result.stdout)
-        self.assertIn("已发送 SIGKILL：222", result.stdout)
-        self.assertIn("全部目标 Pi 进程已终止", result.stdout)
+        self.assertIn("PID 111 已退出。", result.stdout)
+        self.assertIn("PID 222 没有响应，已强制结束。", result.stdout)
+        self.assertIn("Pi 进程已全部结束。", result.stdout)
 
     def test_clean_reports_gone_process_as_already_exited(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
@@ -345,20 +346,20 @@ class CyoloCliTests(unittest.TestCase):
             stdin_text="yes\n", tty=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("处理前已退出：111", result.stdout)
-        self.assertIn("全部目标 Pi 进程已终止", result.stdout)
-        self.assertNotIn("已发送 SIGTERM", result.stdout)
+        self.assertIn("PID 111 在处理前已经退出。", result.stdout)
+        self.assertIn("Pi 进程已全部结束。", result.stdout)
+        self.assertNotIn("PID 111 已退出", result.stdout)
 
     def test_clean_fails_when_process_survives_sigkill(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
         result, _ = self.run_cli(
             tempfile.gettempdir(), "clean",
-            state={"clean_list": listing, "clean_report": "term\t111\nstuck\t111\n"},
+            state={"clean_list": listing, "clean_report": "stuck\t111\n"},
             stdin_text="yes\n", tty=True,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("发送 SIGKILL 后仍未退出：111", result.stderr)
-        self.assertIn("部分 Pi 进程未能终止", result.stderr)
+        self.assertIn("PID 111 强制结束后仍未退出。", result.stderr)
+        self.assertIn("部分 Pi 进程没能结束", result.stderr)
 
     def test_clean_reports_signal_failure(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
@@ -368,7 +369,7 @@ class CyoloCliTests(unittest.TestCase):
             stdin_text="yes\n", tty=True,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("发送终止信号失败", result.stderr)
+        self.assertIn("无法结束容器里的 Pi 进程", result.stderr)
 
     def test_clean_cancel_kills_nothing(self):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
@@ -387,7 +388,7 @@ class CyoloCliTests(unittest.TestCase):
         listing = "111\t2026-11-02 08:09\t22 小时\t429\t1000000000\n"
         result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"clean_list": listing})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("不是终端", result.stderr)
+        self.assertIn("不是交互式终端", result.stderr)
         self.assertFalse(any("python3" in c and c[-1] != "-" for c in calls))
 
     def test_help_works_without_docker_or_mapped_directory(self):
@@ -428,7 +429,7 @@ class CyoloCliTests(unittest.TestCase):
         self.assertIn("找不到容器", result.stderr)
         result, calls = self.run_cli(tempfile.gettempdir(), "clean", state={"state": "exited"})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("未在运行", result.stderr)
+        self.assertIn("没有在运行", result.stderr)
         self.assertFalse(any(c[:1] == ["exec"] for c in calls))
 
     def test_clean_reports_list_failure_without_killing(self):
@@ -462,7 +463,7 @@ class MatchPiClientsTests(unittest.TestCase):
     def test_classify_matches_by_start_time_with_tolerance(self):
         match = self.module()
         start = 1793606910.0
-        self.assertEqual(match.classify(start, [start - 3.5]), "在")
+        self.assertEqual(match.classify(start, [start - 3.5]), "连着")
         self.assertEqual(match.classify(start, []), "已断")
         self.assertEqual(match.classify(start, [start - 3.5, start + 1]), "多个")
         self.assertEqual(match.classify(start, [start - 60]), "已断")

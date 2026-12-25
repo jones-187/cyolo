@@ -19,7 +19,7 @@ usage() {
   cyolo [pi] [--build] [--allow-version-mismatch] [-- <Pi 参数>]
       启动并进入共享 Pi 容器；裸 cyolo 和 cyolo pi 等价。
   cyolo clean
-      查看容器内 Pi 进程，确认后全部终止。用法见 cyolo clean --help。
+      查看容器内的 Pi 进程，确认后全部结束。用法见 cyolo clean --help。
   cyolo help | cyolo --help
       显示本帮助。
 
@@ -36,8 +36,8 @@ EOF
 clean_usage() {
     cat <<'EOF'
 用法：cyolo clean
-列出容器内 Pi 进程及终端状态，输入 yes 后终止全部进程：先发送 SIGTERM，
-等待约 5 秒仍未退出则发送 SIGKILL。
+列出容器内的 Pi 进程和终端状态，输入 yes 后结束全部进程：
+先等进程自行退出，约 5 秒后仍未退出就强制结束。
 不接受其他参数。
 EOF
 }
@@ -75,14 +75,14 @@ clean_sessions() {
     fi
     if (($#)); then die 'clean 不接受参数；直接执行 cyolo clean。'; fi
     command -v docker >/dev/null || die '找不到 Docker 命令。'
-    command -v python3 >/dev/null || die '配对终端需要宿主 python3，未找到。'
+    command -v python3 >/dev/null || die '判断终端状态需要宿主 python3，请先安装 python3。'
     docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || die '无法连接 Docker，请检查 Docker 服务和当前用户权限。'
     state=$(docker container inspect --format '{{.State.Status}}' "$CONTAINER" 2>/dev/null || true)
     if [[ -z $state ]]; then
         die "找不到容器 $CONTAINER，没有可清理的 Pi 进程。"
     fi
     if [[ $state != running ]]; then
-        die "容器 $CONTAINER 当前状态是 $state，未在运行，没有可清理的 Pi 进程。"
+        die "容器 $CONTAINER 没有在运行（状态：$state），没有可清理的 Pi 进程。"
     fi
     if ! output=$(docker exec -i --user "$HOST_USER" "$CONTAINER" python3 - \
         < "$SCRIPT_DIR/scripts/list_pi_processes.py"); then
@@ -93,13 +93,13 @@ clean_sessions() {
         exit 0
     fi
     if ! annotated=$(printf '%s\n' "$output" | python3 "$SCRIPT_DIR/scripts/match_pi_clients.py" "$CONTAINER"); then
-        die '无法在宿主侧配对终端，未做任何清理。'
+        die '无法判断进程对应的终端状态，未做任何清理。'
     fi
     mapfile -t lines <<< "$annotated"
     clients=${lines[0]#'#clients='}
     lines=("${lines[@]:1}")
     pids=()
-    printf '容器 %s 内 %d 个 Pi 进程；宿主侧 docker exec 客户端 %s 个：\n\n' \
+    printf '容器 %s 里找到 %d 个 Pi 进程，宿主上对应的终端有 %s 个：\n\n' \
         "$CONTAINER" "${#lines[@]}" "$clients"
     for row in "${lines[@]}"; do
         IFS=$'\t' read -r pid started elapsed rss epoch terminal <<< "$row"
@@ -107,22 +107,22 @@ clean_sessions() {
         printf '  PID %-7s 启动 %s  存活 %s  内存 %s MB  终端 %s\n' \
             "$pid" "$started" "$elapsed" "$rss" "$terminal"
     done
-    printf '\n终端列：在 = 宿主还有 docker exec 客户端拉着它；已断 = 终端已经没了，是残留；多个 = 无法区分。\n'
-    printf '以上进程会全部终止。正在执行的 Pi 任务会中断，未保存的回复会丢失。\n\n'
-    [[ -t 0 ]] || die '当前不是终端，拒绝清理。请在交互式终端执行 cyolo clean。'
-    printf '确认清理请输入 yes 并回车，其他任何输入都取消：'
+    printf '\n终端列：连着 = 终端还开着；已断 = 终端已经关了，是残留；多个 = 有多个终端对应，无法确定。\n'
+    printf '确认后会结束上面所有进程。正在执行的 Pi 任务会被打断，未保存的回复会丢失。\n\n'
+    [[ -t 0 ]] || die '当前不是交互式终端，请到终端里执行 cyolo clean。'
+    printf '确认清理请输入 yes，其他输入会取消：'
     read -r answer || answer=
     printf '\n'
     if [[ $answer != yes ]]; then
-        printf '已取消，没有终止任何进程。\n'
+        printf '已取消，没有结束任何进程。\n'
         exit 1
     fi
-    printf '正在终止 %d 个 Pi 进程：先发送 SIGTERM，超时仍未退出则发送 SIGKILL……\n' "${#specs[@]}"
+    printf '正在结束 %d 个 Pi 进程（最多约 5 秒）……\n' "${#specs[@]}"
     if ! report=$(docker exec -i --user "$HOST_USER" "$CONTAINER" python3 - "${specs[@]}" \
         < "$SCRIPT_DIR/scripts/clean_pi_processes.py"); then
-        die '发送终止信号失败，请检查容器状态。'
+        die '无法结束容器里的 Pi 进程，请检查容器状态。'
     fi
-    [[ -n $report ]] || die '终止进程返回空结果，请检查容器状态。'
+    [[ -n $report ]] || die '清理没有返回结果，请检查容器状态。'
     while IFS=$'\t' read -r outcome rpid; do
         [[ -n $outcome ]] || continue
         case $outcome in
@@ -130,23 +130,25 @@ clean_sessions() {
             term) termed+=("$rpid") ;;
             kill) forced+=("$rpid") ;;
             stuck) stuck+=("$rpid") ;;
-            *) die "终止进程返回异常结果：$outcome" ;;
+            *) die "清理返回了无法识别的结果：$outcome" ;;
         esac
     done <<< "$report"
-    if ((${#gone[@]})); then
-        printf '处理前已退出：%s\n' "${gone[*]}"
-    fi
-    if ((${#termed[@]})); then
-        printf '已发送 SIGTERM：%s\n' "${termed[*]}"
-    fi
-    if ((${#forced[@]})); then
-        printf '等待超时仍未退出，已发送 SIGKILL：%s\n' "${forced[*]}"
-    fi
+    for rpid in "${gone[@]}"; do
+        printf 'PID %s 在处理前已经退出。\n' "$rpid"
+    done
+    for rpid in "${termed[@]}"; do
+        printf 'PID %s 已退出。\n' "$rpid"
+    done
+    for rpid in "${forced[@]}"; do
+        printf 'PID %s 没有响应，已强制结束。\n' "$rpid"
+    done
+    for rpid in "${stuck[@]}"; do
+        printf 'PID %s 强制结束后仍未退出。\n' "$rpid" >&2
+    done
     if ((${#stuck[@]})); then
-        printf '发送 SIGKILL 后仍未退出：%s\n' "${stuck[*]}" >&2
-        die '部分 Pi 进程未能终止，请检查容器状态。'
+        die '部分 Pi 进程没能结束，请检查容器状态。'
     fi
-    printf '全部目标 Pi 进程已终止。\n'
+    printf 'Pi 进程已全部结束。\n'
 }
 
 case ${1:-} in

@@ -37,7 +37,7 @@
 
 实测残留进程收到 SIGTERM 后不一定退出：容器内两个残留进程，10154 收到后退出，75310 连续收到两次仍存活。当时 75310 处于睡眠状态（11 个线程都空闲、没有 socket，stdin/stdout 指向原 pty 从端），`/proc/75310/status` 显示它注册了 SIGTERM 处理，说明它收到了信号但没有在有限时间内走完关闭流程。
 
-所以「Pi 收到 SIGTERM 会自行退出」不成立，`cyolo clean` 在确认后改为由容器内 `scripts/clean_pi_processes.py` 执行：先发 SIGTERM，最多等约 5 秒，仍未退出就对剩余进程发 SIGKILL；发送前按启动时间核对 PID，避免 PID 复用误杀。输出会分别说明哪些进程已退出、哪些发了 SIGTERM、哪些改发了 SIGKILL；SIGKILL 后仍未退出的，命令以失败退出。
+所以「Pi 收到 SIGTERM 会自行退出」不成立，`cyolo clean` 在确认后改为由容器内 `scripts/clean_pi_processes.py` 执行：先发 SIGTERM，最多等约 5 秒，仍未退出就对剩余进程发 SIGKILL；发送前按启动时间核对 PID，避免 PID 复用误杀。输出会逐个说明哪些进程已退出、哪些没有响应被强制结束；强制结束后仍未退出的，命令以失败退出。
 
 ### 0.2 “终端”列是怎么算出来的
 
