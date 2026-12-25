@@ -135,4 +135,4 @@ python3 -m unittest discover -s tests
 bash -n bin/cyolo
 ```
 
-真实 Docker、Pi 启动和 MCP 加载检查由交付验证脚本执行；测试不会执行生产 SQL。
+真实 Docker 和 Pi 启动检查由人工验证；测试不会执行生产 SQL。
