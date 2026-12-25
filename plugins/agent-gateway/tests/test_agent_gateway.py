@@ -194,7 +194,7 @@ class GatewayTest(unittest.TestCase):
         )
         self.assertIn("printf '%s\\n' \"$prompt\" |", once_spec)
         periodic = self.gateway.create_task(
-            {"prompt": "cron prompt", "schedule": "0 9 * * *"}
+            {"prompt": "cron prompt", "schedule": "0 9 * * *", "workday_only": False}
         )
         periodic_spec = self.dagu.dags[periodic["dag_name"]]
         self.assertIn("===== 提示词 =====", periodic_spec)
@@ -212,6 +212,7 @@ class GatewayTest(unittest.TestCase):
                 "prompt": "cron prompt",
                 "slug": "identity-check",
                 "schedule": "0 9 * * *",
+                "workday_only": False,
             }
         )
         periodic_spec = self.dagu.dags[periodic["dag_name"]]
@@ -229,7 +230,7 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn(periodic["id"], once_spec)
 
         no_slug = self.gateway.create_task(
-            {"prompt": "no slug prompt", "schedule": "0 9 * * *"}
+            {"prompt": "no slug prompt", "schedule": "0 9 * * *", "workday_only": False}
         )
         no_slug_spec = self.dagu.dags[no_slug["dag_name"]]
         self.assertIn("CYOLO_TASK_SLUG=''", no_slug_spec)
@@ -243,6 +244,7 @@ class GatewayTest(unittest.TestCase):
                 "prompt": "cron prompt",
                 "slug": "identity-patch",
                 "schedule": "0 9 * * *",
+                "workday_only": False,
             }
         )
         self.gateway.update_task(view["id"], {"description": "新描述"})
@@ -290,6 +292,7 @@ class GatewayTest(unittest.TestCase):
                 "prompt": "cron prompt",
                 "slug": "identity-run",
                 "schedule": "0 9 * * *",
+                "workday_only": False,
             }
         )
         env = dict(os.environ, DAG_RUN_ID="run-42")
@@ -361,7 +364,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_create_periodic_task_uses_cron_prefix_and_schedule(self):
         schedule = "0 9 * * 1-5"
-        view = self.gateway.create_task({"prompt": "daily check", "schedule": schedule})
+        view = self.gateway.create_task({"prompt": "daily check", "schedule": schedule, "workday_only": False})
         self.assertEqual(view["kind"], "periodic")
         self.assertEqual(view["schedule"], schedule)
         self.assertEqual(view["state"], "scheduled")
@@ -380,6 +383,131 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(prompt_file.read_text(encoding="utf-8"), "daily check")
         self.assertEqual(stat.S_IMODE(prompt_file.stat().st_mode), 0o600)
 
+    def test_create_periodic_task_requires_workday_only_choice(self):
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.create_task({"prompt": "cron", "schedule": "0 9 * * *"})
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(ctx.exception.code, "bad_request")
+        self.assertIn("workday_only", ctx.exception.message)
+        self.assertEqual(self.dagu.created, [])
+
+    def test_workday_only_rejects_non_bool_and_once_tasks(self):
+        for bad in ("true", 1, None):
+            with self.subTest(workday_only=bad):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.create_task(
+                        {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": bad}
+                    )
+                self.assertEqual(ctx.exception.status, 400)
+        for payload in (
+            {"prompt": "hi", "workday_only": True},
+            {"prompt": "hi", "workday_only": False},
+            {
+                "prompt": "hi",
+                "run_at": "2099-12-24T09:15:00+08:00",
+                "workday_only": True,
+            },
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(GatewayError) as ctx:
+                    self.gateway.create_task(payload)
+                self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(self.dagu.created, [])
+
+    def test_workday_only_true_renders_gate_and_view_exposes_choice(self):
+        view = self.gateway.create_task(
+            {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": True}
+        )
+        self.assertIs(view["workday_only"], True)
+        spec = self.dagu.dags[view["dag_name"]]
+        self.assertIn("cyolo-workday-check", spec)
+        self.assertIn("跳过本次运行", spec)
+        plain = self.gateway.create_task(
+            {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": False}
+        )
+        self.assertIs(plain["workday_only"], False)
+        self.assertNotIn("cyolo-workday-check", self.dagu.dags[plain["dag_name"]])
+        once = self.gateway.create_task({"prompt": "once"})
+        self.assertIsNone(once["workday_only"])
+
+    def test_update_workday_only_rewrites_dag_spec(self):
+        view = self.gateway.create_task(
+            {
+                "prompt": "cron",
+                "slug": "workday-patch",
+                "schedule": "0 9 * * *",
+                "workday_only": False,
+            }
+        )
+        updated = self.gateway.update_task(view["id"], {"workday_only": True})
+        self.assertIs(updated["workday_only"], True)
+        self.assertIn("cyolo-workday-check", self.dagu.dags[view["dag_name"]])
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.update_task(view["id"], {"workday_only": "yes"})
+        self.assertEqual(ctx.exception.status, 400)
+        self.dagu.latest_runs[view["dag_name"]] = [
+            {"dagRunId": "run-1", "statusLabel": "running"}
+        ]
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.update_task(view["id"], {"workday_only": False})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "task_active")
+
+    def _install_fake_headless(self, checker_command):
+        bin_dir = self.root / "fakebin"
+        bin_dir.mkdir(exist_ok=True)
+        marker = self.root / "pi-called.txt"
+        headless = bin_dir / "cyolo-headless-pi.sh"
+        headless.write_text(
+            "#!/bin/sh\nprintf 'called\\n' >> '" + str(marker) + "'\ncat >/dev/null\n",
+            encoding="utf-8",
+        )
+        headless.chmod(0o755)
+        checker = bin_dir / "cyolo-workday-check"
+        checker.write_text("#!/bin/sh\n" + checker_command + "\n", encoding="utf-8")
+        checker.chmod(0o755)
+        self.config["headless_script"] = str(headless)
+        return marker
+
+    def _run_wake_pi(self, spec, run_id="run-1"):
+        return subprocess.run(
+            ["sh", "-c", _wake_pi_command(spec)],
+            env=dict(os.environ, DAG_RUN_ID=run_id),
+            text=True,
+            capture_output=True,
+            cwd=self.root,
+        )
+
+    def test_workday_gate_skips_run_without_invoking_pi(self):
+        marker = self._install_fake_headless("echo 'skip 2026-10-01 周四 国庆节'")
+        view = self.gateway.create_task(
+            {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": True}
+        )
+        result = self._run_wake_pi(self.dagu.dags[view["dag_name"]])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("跳过本次运行", result.stdout)
+        self.assertIn("2026-10-01", result.stdout)
+        self.assertFalse(marker.exists())
+
+    def test_workday_gate_runs_pi_on_workday(self):
+        marker = self._install_fake_headless("echo 'run 2026-12-25 周五 工作日'")
+        view = self.gateway.create_task(
+            {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": True}
+        )
+        result = self._run_wake_pi(self.dagu.dags[view["dag_name"]])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.exists())
+        self.assertIn("===== 提示词 =====", result.stdout)
+
+    def test_workday_gate_runs_pi_when_checker_fails(self):
+        marker = self._install_fake_headless("echo 'boom' >&2; exit 1")
+        view = self.gateway.create_task(
+            {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": True}
+        )
+        result = self._run_wake_pi(self.dagu.dags[view["dag_name"]])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(marker.exists())
+
     def test_create_periodic_task_with_name_slug_and_description(self):
         view = self.gateway.create_task(
             {
@@ -388,6 +516,7 @@ class GatewayTest(unittest.TestCase):
                 "slug": "repo-weekday-check",
                 "description": "工作日 9 点检查仓库提交、测试和文档一致性",
                 "schedule": "0 9 * * 1-5",
+                "workday_only": False,
             }
         )
         self.assertEqual(view["dag_name"], "agent-cron-repo-weekday-check")
@@ -407,6 +536,7 @@ class GatewayTest(unittest.TestCase):
             "prompt": "first",
             "slug": "daily-check",
             "schedule": "0 9 * * *",
+            "workday_only": False,
         }
         first = self.gateway.create_task(payload)
         self.assertEqual(first["dag_name"], "agent-cron-daily-check")
@@ -430,6 +560,7 @@ class GatewayTest(unittest.TestCase):
                 "slug": "quote-test",
                 "description": "A's 描述",
                 "schedule": "0 9 * * *",
+                "workday_only": False,
             }
         )
         spec = self.dagu.dags[view["dag_name"]]
@@ -472,7 +603,7 @@ class GatewayTest(unittest.TestCase):
         for extra in bad_payloads:
             with self.subTest(extra=extra):
                 with self.assertRaises(GatewayError) as ctx:
-                    self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", **extra})
+                    self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", **extra, "workday_only": False})
                 self.assertEqual(ctx.exception.status, 400)
         self.assertEqual(self.dagu.created, [])
 
@@ -494,7 +625,7 @@ class GatewayTest(unittest.TestCase):
         ):
             with self.subTest(schedule=bad):
                 with self.assertRaises(GatewayError) as ctx:
-                    self.gateway.create_task({"prompt": "hi", "schedule": bad})
+                    self.gateway.create_task({"prompt": "hi", "schedule": bad, "workday_only": False})
                 self.assertEqual(ctx.exception.status, 400)
         with self.assertRaises(GatewayError) as ctx:
             self.gateway.create_task({"prompt": "hi", "foo": 1})
@@ -515,6 +646,7 @@ class GatewayTest(unittest.TestCase):
                 "slug": "update-prompt",
                 "description": "每天检查一次",
                 "schedule": "0 9 * * *",
+                "workday_only": False,
             }
         )
         dag_name = created["dag_name"]
@@ -545,6 +677,7 @@ class GatewayTest(unittest.TestCase):
                 "slug": "update-meta",
                 "description": "旧描述",
                 "schedule": "0 9 * * 1-5",
+                "workday_only": False,
             }
         )
         self.dagu.latest_runs[created["dag_name"]] = [
@@ -556,6 +689,7 @@ class GatewayTest(unittest.TestCase):
                 "name": "新名字",
                 "description": "新描述",
                 "schedule": "30 8 * * 1-5",
+                "workday_only": False,
             },
         )
         self.assertEqual(updated["name"], "新名字")
@@ -575,7 +709,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_update_disabled_periodic_task_keeps_dagu_suspended(self):
         created = self.gateway.create_task(
-            {"prompt": "hi", "slug": "update-disabled", "schedule": "0 9 * * *"}
+            {"prompt": "hi", "slug": "update-disabled", "schedule": "0 9 * * *", "workday_only": False}
         )
         self.gateway.disable_task(created["id"])
         updated = self.gateway.update_task(created["id"], {"description": "新描述"})
@@ -594,7 +728,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_update_task_rejects_bad_fields(self):
         view = self.gateway.create_task(
-            {"prompt": "hi", "slug": "update-validate", "schedule": "0 9 * * *"}
+            {"prompt": "hi", "slug": "update-validate", "schedule": "0 9 * * *", "workday_only": False}
         )
         for payload in ({}, {"foo": 1}, {"profile": "other"}, {"slug": "new-slug"}):
             with self.subTest(payload=payload):
@@ -626,7 +760,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_update_task_rejects_spec_change_while_running_but_allows_prompt(self):
         view = self.gateway.create_task(
-            {"prompt": "hi", "slug": "update-running", "schedule": "0 9 * * *"}
+            {"prompt": "hi", "slug": "update-running", "schedule": "0 9 * * *", "workday_only": False}
         )
         self.dagu.latest_runs[view["dag_name"]] = [
             {"dagRunId": "run-1", "statusLabel": "running"}
@@ -650,14 +784,14 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.updated, [])
 
     def test_update_task_without_stored_name_uses_default_name(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         self.gateway.store.tasks[view["id"]].pop("name")
         self.gateway.update_task(view["id"], {"description": "新描述"})
         spec = self.dagu.dags[view["dag_name"]]
         self.assertIn("description: '周期任务：新描述'", spec)
 
     def test_periodic_task_refreshes_latest_run_status_without_stopping_schedule(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "*/5 * * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "*/5 * * * *", "workday_only": False})
         dag_name = view["dag_name"]
         self.dagu.latest_runs[dag_name] = [
             {"dagRunId": "run-1", "statusLabel": "succeeded"},
@@ -676,7 +810,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_run_periodic_task_triggers_once_and_keeps_schedule(self):
         view = self.gateway.create_task(
-            {"prompt": "hi", "slug": "daily-check", "schedule": "0 9 * * *"}
+            {"prompt": "hi", "slug": "daily-check", "schedule": "0 9 * * *", "workday_only": False}
         )
         triggered = self.gateway.run_task(view["id"])
         self.assertEqual(triggered["state"], "scheduled")
@@ -704,7 +838,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 404)
 
     def test_recreated_periodic_slug_clears_dagu_suspension(self):
-        payload = {"prompt": "hi", "slug": "same-slug", "schedule": "0 9 * * *"}
+        payload = {"prompt": "hi", "slug": "same-slug", "schedule": "0 9 * * *", "workday_only": False}
         first = self.gateway.create_task(payload)
         self.gateway.delete_task(first["id"])
         second = self.gateway.create_task(payload)
@@ -712,7 +846,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.suspended[-1], (second["dag_name"], False))
 
     def test_periodic_disable_suspends_and_keeps_history(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         disabled = self.gateway.disable_task(view["id"])
         self.assertEqual(disabled["state"], "disabled")
         self.assertEqual(self.dagu.suspended, [(view["dag_name"], False), (view["dag_name"], True)])
@@ -720,7 +854,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(again["state"], "disabled")
 
     def test_periodic_cancel_stops_latest_run_and_suspends(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         self.dagu.latest_runs[view["dag_name"]] = [
             {"dagRunId": "run-active", "statusLabel": "running"}
         ]
@@ -730,7 +864,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.suspended, [(view["dag_name"], False), (view["dag_name"], True)])
 
     def test_periodic_cancel_queued_latest_run_dequeues(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         self.dagu.latest_runs[view["dag_name"]] = [
             {"dagRunId": "run-queued", "statusLabel": "queued"}
         ]
@@ -767,7 +901,7 @@ class GatewayTest(unittest.TestCase):
         self.assertIsNotNone(self.gateway.get_task(view["id"]))
 
     def test_delete_periodic_task_deletes_runs_and_dag(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         dag_name = view["dag_name"]
         self.dagu.latest_runs[dag_name] = [
             {"dagRunId": "run-1", "statusLabel": "succeeded"},
@@ -786,7 +920,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.gateway.list_tasks(), [])
 
     def test_delete_periodic_task_with_active_run_is_rejected(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         dag_name = view["dag_name"]
         self.dagu.latest_runs[dag_name] = [
             {"dagRunId": "run-active", "statusLabel": "running"}
@@ -829,7 +963,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 404)
 
     def test_list_task_runs_for_periodic_task_returns_history(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         dag_name = view["dag_name"]
         self.dagu.latest_runs[dag_name] = [
             {
@@ -871,7 +1005,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(result["runs"][0]["run_status"], "succeeded")
 
     def test_get_task_log_can_select_historical_periodic_run(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         dag_name = view["dag_name"]
         self.dagu.latest_runs[dag_name] = [
             {"dagRunId": "run-latest", "statusLabel": "failed"},
@@ -886,7 +1020,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(log["stdout"], "old ok\n")
 
     def test_get_task_log_rejects_unknown_or_foreign_run_id(self):
-        periodic = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        periodic = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         with self.assertRaises(GatewayError) as ctx:
             self.gateway.get_task_log(periodic["id"], run_id="missing-run")
         self.assertEqual(ctx.exception.status, 404)
@@ -923,7 +1057,7 @@ class GatewayTest(unittest.TestCase):
         self.assertFalse(log["truncated"]["stderr"])
 
     def test_get_task_log_for_periodic_uses_latest_run(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         dag_name = view["dag_name"]
         self.dagu.latest_runs[dag_name] = [
             {"dagRunId": "run-latest", "statusLabel": "failed"}
@@ -935,7 +1069,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(log["stderr"], "periodic fail\n")
 
     def test_get_task_log_without_run_returns_404(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         with self.assertRaises(GatewayError) as ctx:
             self.gateway.get_task_log(view["id"])
         self.assertEqual(ctx.exception.status, 404)
@@ -972,7 +1106,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.dagu.started, [])
 
     def test_disable_is_idempotent_and_keeps_state(self):
-        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *"})
+        view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         task_id = view["id"]
         disabled = self.gateway.disable_task(task_id)
         self.assertEqual(disabled["state"], "disabled")
@@ -1027,7 +1161,7 @@ class GatewayTest(unittest.TestCase):
 
     def test_list_filter_by_state(self):
         self.gateway.create_task({"prompt": "one"})
-        second = self.gateway.create_task({"prompt": "two", "schedule": "0 9 * * *"})
+        second = self.gateway.create_task({"prompt": "two", "schedule": "0 9 * * *", "workday_only": False})
         self.gateway.disable_task(second["id"])
         self.assertEqual(len(self.gateway.list_tasks()), 2)
         self.assertEqual(len(self.gateway.list_tasks("disabled")), 1)
@@ -1119,6 +1253,7 @@ class GatewayTest(unittest.TestCase):
                 {
                     "prompt": "hi",
                     "schedule": "0 9 * * *",
+                    "workday_only": False,
                     "run_at": "2099-12-24T09:15:00+08:00",
                 }
             )
@@ -1155,7 +1290,7 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn(f"task={once['id']}", once_spec)
 
         periodic = self.gateway.create_task(
-            {"prompt": "cron prompt", "schedule": "0 9 * * *"}
+            {"prompt": "cron prompt", "schedule": "0 9 * * *", "workday_only": False}
         )
         periodic_spec = self.dagu.dags[periodic["dag_name"]]
         self.assertIn("labels: ['agent-task', 'agent-periodic']", periodic_spec)
@@ -1211,11 +1346,27 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.gateway.get_task(view["id"])["state"], "failed")
         self.assertNotIn("schedule:", self.dagu.dags[dag_name])
 
+    def test_sync_dags_keeps_workday_gate(self):
+        from gateway.sync_dags import sync_all
+
+        view = self.gateway.create_task(
+            {
+                "prompt": "cron",
+                "slug": "workday-sync",
+                "schedule": "0 9 * * *",
+                "workday_only": True,
+            }
+        )
+        self.dagu.dags[view["dag_name"]] = "name: old-dag\n"
+        results = dict(sync_all(self.gateway, self.dagu))
+        self.assertEqual(results[view["dag_name"]], "updated")
+        self.assertIn("cyolo-workday-check", self.dagu.dags[view["dag_name"]])
+
     def test_sync_dags_relabels_old_specs_and_skips_missing(self):
         from gateway.sync_dags import sync_all
 
         periodic = self.gateway.create_task(
-            {"prompt": "cron", "schedule": "0 9 * * *"}
+            {"prompt": "cron", "schedule": "0 9 * * *", "workday_only": False}
         )
         delayed = self.gateway.create_task(
             {"prompt": "delayed", "run_at": "2099-12-24T09:15:00+08:00"}
@@ -1504,7 +1655,7 @@ class ProfilesHttpTest(unittest.TestCase):
 
     def test_run_endpoint_triggers_periodic_task(self):
         view = self.gateway.create_task(
-            {"prompt": "hi", "slug": "manual-check", "schedule": "0 9 * * *"}
+            {"prompt": "hi", "slug": "manual-check", "schedule": "0 9 * * *", "workday_only": False}
         )
         status, payload = self._post(f"/v1/tasks/{view['id']}/run", "test-token", {})
         self.assertEqual(status, 200)
@@ -1515,7 +1666,7 @@ class ProfilesHttpTest(unittest.TestCase):
 
     def test_patch_task_updates_periodic_prompt(self):
         view = self.gateway.create_task(
-            {"prompt": "old", "slug": "patch-check", "schedule": "0 9 * * *"}
+            {"prompt": "old", "slug": "patch-check", "schedule": "0 9 * * *", "workday_only": False}
         )
         status, _ = self._patch(f"/v1/tasks/{view['id']}", None, {"prompt": "new"})
         self.assertEqual(status, 401)

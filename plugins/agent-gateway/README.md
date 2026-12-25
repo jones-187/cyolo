@@ -10,7 +10,8 @@
 - `bin/cyolo-headless-pi.sh`：无头调用入口，复用 core 的环境变量黑名单和网关 token 透传
 - `bin/cyolo-agent-gateway-install-workspace`：安装或更新专用工作目录的默认文件
 - `bin/cyolo-agent-gateway-sync-dags`：按当前模板同步已有任务的 DAG 定义（模板或标签规则变化后用，支持 `--dry-run`）
-- `gateway/`：网关源码、固定模板、配置样例
+- `bin/cyolo-workday-check`：判断指定日期（默认中国标准时间今天）是否为中国法定工作日，供周期任务的 `workday_only` 跳过判断使用
+- `gateway/`：网关源码、固定模板、配置样例和年度法定节假日表 `holidays/<年份>.json`
 - `deploy/`：systemd unit 样例、Dagu 配置样例、环境变量样例
 - `workspace/`：专用工作目录默认文件（`AGENTS.md`、`README.md`、通知脚本和报告模板）
 - `skills/agent-schedule/`：容器内预约任务的 Skill
@@ -74,7 +75,9 @@ Skill 是固定的，只写接口和固定约束，不能承载每个任务的�
 
 网关提供 `GET /v1/tasks/{id}/runs` 查看运行历史，提供 `GET /v1/tasks/{id}/log` 查看最近一次或指定 `run_id` 运行的 `stdout` 和 `stderr`。`wake_pi` 的 `stdout` 开头会打印本次运行的提示词原文，之后是 pi 输出。周期任务可用 `POST /v1/tasks/{id}/run` 立即触发一次，不改调度状态；一次性任务（含延时一次性）不支持立即触发。容器里的 agent 用 Skill 就能查，不需要挂载宿主 Dagu 目录。
 
-修改周期任务用 `PATCH /v1/tasks/{id}`，可传 `prompt`、`name`、`description`、`schedule`，保留任务 ID、DAG 名和运行历史；一次性任务（含延时一次性）不支持修改。任务排队或运行中只能改 `prompt`，改名称、描述或调度返回 409 `task_active`。接口和字段说明见 `docs/dagu-agent-gateway.md`。
+修改周期任务用 `PATCH /v1/tasks/{id}`，可传 `prompt`、`name`、`description`、`schedule`、`workday_only`，保留任务 ID、DAG 名和运行历史；一次性任务（含延时一次性）不支持修改。任务排队或运行中只能改 `prompt`，改名称、描述、调度或工作日设置返回 409 `task_active`。接口和字段说明见 `docs/dagu-agent-gateway.md`。
+
+周期任务创建时必须传 `workday_only`：`true` 只在国务院规定的法定工作日运行，跳过周末和法定节假日，调休补班的周末照常运行；`false` 按 cron 原样运行。节假日表按年放在 `gateway/holidays/<年份>.json`，只列落在工作日的法定节假日和落在周末的调休补班日，每年国务院公布次年安排后补一份；缺年份时按周末规则判断并在运行日志里打警告。判断逻辑只依赖 python3 标准库。
 
 删除任务用 `DELETE /v1/tasks/{id}`。运行中的任务需要先取消；立即一次性任务只删除本次运行，延时一次性任务和周期任务删除自己的全部运行记录和 DAG，同时清理 prompt 和索引。接口和字段说明见 `docs/dagu-agent-gateway.md`。
 

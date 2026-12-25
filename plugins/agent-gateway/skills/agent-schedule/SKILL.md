@@ -44,12 +44,13 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks" \
   -H 'Content-Type: application/json' \
   -d '{"profile":"pi-default","name":"到期复查","description":"到指定时间只检查一次","run_at":"2099-12-24T09:15:00+08:00","prompt":"按当前目录 AGENTS.md 约定，只检查本次目标并写出结论。"}'
 
-# 创建周期任务：schedule 是 5 段 cron，按宿主时区执行
-# 例：工作日每天 9 点。创建后不立即触发，等下一次 cron 到点
+# 创建周期任务：schedule 是 5 段 cron，按宿主时区执行；workday_only 必填
+# 例：工作日每天 9 点。cron 写每天，workday_only=true 负责跳过周末和法定节假日
+# 创建后不立即触发，等下一次 cron 到点
 curl --noproxy '*' -sS -X POST "$GW/v1/tasks" \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"profile":"pi-default","name":"仓库工作日巡检","slug":"repo-weekday-check","description":"工作日 9 点检查 cyolo 仓库提交、测试和文档一致性","schedule":"0 9 * * 1-5","prompt":"按当前目录 AGENTS.md 约定，只读检查 ~/projects/jones187/cyolo：查看 git 状态和最近提交，运行插件测试，汇报问题。"}'
+  -d '{"profile":"pi-default","name":"仓库工作日巡检","slug":"repo-workday-check","description":"工作日 9 点检查 cyolo 仓库提交、测试和文档一致性","schedule":"0 9 * * *","workday_only":true,"prompt":"按当前目录 AGENTS.md 约定，只读检查 ~/projects/jones187/cyolo：查看 git 状态和最近提交，运行插件测试，汇报问题。"}'
 
 # 查看可用 profile 和任务工作目录；创建任务前先查，再读取该目录的 AGENTS.md
 curl --noproxy '*' -sS "$GW/v1/profiles" -H "Authorization: Bearer $TOKEN"
@@ -93,11 +94,13 @@ curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
 - 可选字段 `name`（1-60 字符）、`description`（1-200 字符）和 `slug`（1-20 个小写字母、数字或连字符，不能以连字符开头或结尾）。`description` 说明用途和原因；周期任务有 `slug` 时 DAG 名固定为 `agent-cron-<slug>`，每次定时运行沿用同一个 DAG 名，只更换 `run_id`。同一 `slug` 已被其他周期任务使用时返回 409 `slug_conflict`。DAG description 是 `name：description`。列表和详情返回这三个字段。
 - `schedule` 和 `run_at` 都省略时创建立即执行的一次性任务，立即触发一次；所有立即执行的一次性任务复用固定 DAG `agent-once`，每次运行有独立 `run_id`，prompt 按 `DAG_RUN_ID` 读取。
 - 传入 `schedule` 时创建周期任务，格式为 5 段 cron：分钟、小时、日期、月份、星期。只支持数字、`*`、列表、范围和步长，星期范围是 0-6（0 是周日），例如 `0 9 * * 1-5`、`*/15 * * * *`；不支持 `@daily` 或英文星期名。
+- 周期任务必须传 `workday_only`（布尔值），创建前先判断任务该不该在法定节假日跑：`true` 表示只在国务院规定的法定工作日运行，周末和法定节假日跳过本次运行、不启动 pi，调休补班的周末照常运行；`false` 表示按 cron 原样运行。判断标准：任务的输入来自用户的工作产出（未提交改动、会话、活跃分支、worktree 等）就传 `true`；检查生产数据或外部系统、或只是自动维护且不打扰用户，就传 `false`。一次性任务（含延时一次性）传这个字段返回 400，周期任务不传也返回 400。
+- 网关只能跳过、不能补跑：要真正的工作日语义，`schedule` 写每天（例如 `0 9 * * *`），由 `workday_only` 过滤；写 `1-5` 的任务在调休补班的周末不会触发。未覆盖的年份按周末规则判断，运行日志里会有警告。
 - 传入 `run_at` 时创建延时一次性任务，到指定时间由 Dagu 只触发一次。`run_at` 和 `schedule` 不能同时传。`run_at` 必须是带时区偏移或 `Z` 的 RFC 3339 时间，秒固定为 `00`，且晚于当前时间，例如 `2099-12-24T09:15:00+08:00`。延时一次性任务使用独立 DAG `agent-once-<id>`，prompt 固定按任务 id 读取；触发前状态是 `scheduled`，触发后按运行状态变成 `running`、`succeeded` 或 `failed`。列表和详情里的 `kind` 仍为 `once`，`run_at` 保存指定时间，`schedule` 为 `null`。任务进入终态后网关会自动去掉 DAG 的 `at` 调度以让它在 Dagu `Active only` 视图中隐藏，运行历史和标签仍保留。
 - 所有 DAG 顶层只带固定标签：`agent-task`，以及 `agent-once`（一次性）或 `agent-periodic`（周期）；可在 Dagu Workflows 页按这些标签过滤。
-- 周期任务创建后状态是 `scheduled`，不会立即运行。列表和详情里的 `kind` 是 `once` 或 `periodic`，`schedule` 保存 cron 表达式，`run_at` 对周期任务和立即一次性任务为 `null`，`run_id`、`run_status` 表示最近一次运行。
-- `POST /v1/tasks/<id>/run` 仅周期任务支持，立即触发一次运行，不改变调度表达式和任务状态；返回任务视图中的新 `run_id` 和 `run_status`。一次性任务（含延时一次性）返回 409 `not_supported`。触发的新运行同样可用 `/runs` 和 `/log?run_id=` 查看。
-- 修改周期任务用 `PATCH /v1/tasks/<id>`，请求体只允许 `prompt`、`name`、`description`、`schedule`，至少提供一个字段；一次性任务（含延时一次性）返回 409 `not_supported`，未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 只重写任务 prompt 文件，下次运行生效，运行中也可改；改 `name`、`description` 或 `schedule` 会更新 DAG 定义，任务排队或运行中返回 409 `task_active`。返回更新后的任务视图，任务 id、DAG 名和运行历史不变。
+- 周期任务创建后状态是 `scheduled`，不会立即运行。列表和详情里的 `kind` 是 `once` 或 `periodic`，`schedule` 保存 cron 表达式，`run_at` 对周期任务和立即一次性任务为 `null`，`workday_only` 保存是否只在法定工作日运行（一次性任务为 `null`），`run_id`、`run_status` 表示最近一次运行。
+- `POST /v1/tasks/<id>/run` 仅周期任务支持，立即触发一次运行，不改变调度表达式和任务状态；返回任务视图中的新 `run_id` 和 `run_status`。一次性任务（含延时一次性）返回 409 `not_supported`。触发的新运行同样可用 `/runs` 和 `/log?run_id=` 查看。手动触发同样经过 `workday_only` 判断：非工作日会跳过并 `exit 0`，日志里能看到跳过原因。
+- 修改周期任务用 `PATCH /v1/tasks/<id>`，请求体只允许 `prompt`、`name`、`description`、`schedule`、`workday_only`，至少提供一个字段；一次性任务（含延时一次性）返回 409 `not_supported`，未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 只重写任务 prompt 文件，下次运行生效，运行中也可改；改 `name`、`description`、`schedule` 或 `workday_only` 会更新 DAG 定义，任务排队或运行中返回 409 `task_active`。返回更新后的任务视图，任务 id、DAG 名和运行历史不变。
 - 周期任务某次运行失败只体现在 `run_status`，不会停掉调度，也不会自动重试。
 - `GET /v1/tasks/<id>/runs` 返回运行历史，字段有 `run_id`、`run_status`、`started_at`、`finished_at`，以及 `next_cursor`。默认返回 20 条，`limit` 范围 1 到 100；把 `next_cursor` 作为 `cursor` 查询更早的页面。立即一次性任务只返回它自己的那一次运行；延时一次性任务和周期任务列出该任务 DAG 的全部历史运行，最新在前。
 - `GET /v1/tasks/<id>/log` 默认返回最近一次运行的 `stdout` 和 `stderr`，也可以用 `?run_id=<run_id>` 查看历史某一次运行。每路最多最后 200 行、最多 2 万字符，可能被截断时看 `truncated` 字段。立即一次性任务只能查自己的运行；延时一次性任务还没到时间时返回 404 `no_run`；未知的运行 ID 返回 404 `run_not_found`。失败原因先看这里，不需要直接读宿主机 Dagu 目录。

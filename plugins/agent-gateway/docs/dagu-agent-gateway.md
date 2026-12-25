@@ -43,10 +43,10 @@
 | --- | --- | --- |
 | `GET` | `/v1/health` | 存活检查，不返回敏感信息 |
 | `GET` | `/v1/profiles` | 返回 profile 名称、模板和工作目录，不返回密钥或其他配置 |
-| `POST` | `/v1/tasks` | 创建任务，请求体只允许 `prompt`、`profile`、`schedule`、`run_at`、`name`、`slug`、`description` |
+| `POST` | `/v1/tasks` | 创建任务，请求体只允许 `prompt`、`profile`、`schedule`、`run_at`、`name`、`slug`、`description`、`workday_only` |
 | `GET` | `/v1/tasks` | 列表，合并网关索引和 Dagu 运行状态 |
 | `GET` | `/v1/tasks/{id}` | 详情 |
-| `PATCH` | `/v1/tasks/{id}` | 修改周期任务的 `prompt`、`name`、`description`、`schedule` |
+| `PATCH` | `/v1/tasks/{id}` | 修改周期任务的 `prompt`、`name`、`description`、`schedule`、`workday_only` |
 | `GET` | `/v1/tasks/{id}/runs` | 查询运行历史，支持 `limit`（1-100，默认 20）和 `cursor`；立即一次性任务只返回自己的运行 |
 | `GET` | `/v1/tasks/{id}/log` | 查询指定运行或最近一次运行的 `stdout` / `stderr`，可用 `?run_id=` 指定历史运行 |
 | `POST` | `/v1/tasks/{id}/run` | 仅周期任务：立即触发一次运行；一次性任务（含延时一次性）返回 409 `not_supported` |
@@ -63,16 +63,17 @@
 - 传 `run_at`：创建延时一次性任务。`run_at` 与 `schedule` 不能同时传；格式是带时区偏移或 `Z` 的 RFC 3339 时间，秒固定为 `00`，且必须晚于当前时间，例如 `2099-12-24T09:15:00+08:00`。每个任务使用独立 DAG `agent-once-<任务 id>`，DAG YAML 的顶层 `schedule` 是只有一个 `at` 条目的列表；Dagu 调度器到点只触发一次并标记已消费。prompt 固定从 `prompts/<任务 id>.txt` 读取。创建后状态是 `scheduled`，触发前没有 `run_id`；触发后网关从该 DAG 的运行记录读取 `run_id` 和状态，任务状态进入 `running` / `succeeded` / `failed`。
 - 传 `schedule`：创建周期任务，DAG YAML 带顶层 `schedule` 字段，由 Dagu 调度器按 cron 时间触发。创建时不立即触发，任务状态是 `scheduled`。
 - `schedule` 只接受 5 段数字 cron：分钟、小时、日期、月份、星期。支持 `*`、列表、范围和步长；星期范围是 0-6（0 是周日）；不支持 `@daily`、英文月份或星期名。校验失败返回 400。时区使用宿主系统时区。
+- 周期任务必须传布尔字段 `workday_only`，缺失或不是布尔值返回 400；一次性任务（含延时一次性）传这个字段返回 400。`true` 表示只在国务院规定的法定工作日运行：DAG 在唤醒 pi 前调用 `bin/cyolo-workday-check`，按中国标准时间判断当天，周末和法定节假日打印跳过原因并 `exit 0`，不启动 pi；调休补班的周末照常运行。脚本缺文件或执行失败时落回继续运行，避免误跳过工作日。`false` 表示按 cron 原样运行，DAG 里不出现判断片段。网关只能跳过、不能补跑，要工作日语义就写每天 cron 再靠 `workday_only` 过滤；cron 写 `1-5` 在调休补班周末不会触发。
 - 周期任务的 `state` 在 `scheduled`、`disabled`、`cancelled` 之间变化；某次运行失败只反映在 `run_status`，不会停掉调度。
-- `POST /v1/tasks/{id}/run` 立即触发一次周期任务运行，不改变 `schedule`、`state` 或调度开关；调用 Dagu `/start`（`singleton: false`），返回包含新 `run_id` 和 `run_status` 的任务视图。一次性任务（含延时一次性）不支持，返回 409 `not_supported`。手动触发的运行和定时运行一样记录在 `/runs` 和 `/log?run_id=` 里。
-- 修改任务：`PATCH /v1/tasks/{id}`，仅周期任务支持，一次性任务（含延时一次性）返回 409 `not_supported`。请求体只允许 `prompt`、`name`、`description`、`schedule`，至少提供一个字段；未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 校验规则同创建，先写临时文件再原子替换 `prompts/<id>.txt`，文件权限保持 `0600`，下次运行生效，任务运行中也可以修改。修改 `name`、`description` 或 `schedule` 时重新渲染 DAG 定义并调用 Dagu 更新接口；如果任务最近一次运行处于排队或运行中，返回 409 `task_active`。任务处于 `disabled` 或 `cancelled` 时，更新 DAG 后重新设置 `suspend`，保持停用。返回更新后的任务视图，任务 id、`slug`、DAG 名和运行历史不变。
+- `POST /v1/tasks/{id}/run` 立即触发一次周期任务运行，不改变 `schedule`、`state` 或调度开关；调用 Dagu `/start`（`singleton: false`），返回包含新 `run_id` 和 `run_status` 的任务视图。一次性任务（含延时一次性）不支持，返回 409 `not_supported`。手动触发的运行和定时运行一样记录在 `/runs` 和 `/log?run_id=` 里，也同样经过 `workday_only` 判断。
+- 修改任务：`PATCH /v1/tasks/{id}`，仅周期任务支持，一次性任务（含延时一次性）返回 409 `not_supported`。请求体只允许 `prompt`、`name`、`description`、`schedule`、`workday_only`，至少提供一个字段；未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 校验规则同创建，先写临时文件再原子替换 `prompts/<id>.txt`，文件权限保持 `0600`，下次运行生效，任务运行中也可以修改。修改 `name`、`description`、`schedule` 或 `workday_only` 时重新渲染 DAG 定义并调用 Dagu 更新接口；如果任务最近一次运行处于排队或运行中，返回 409 `task_active`。任务处于 `disabled` 或 `cancelled` 时，更新 DAG 后重新设置 `suspend`，保持停用。返回更新后的任务视图，任务 id、`slug`、DAG 名和运行历史不变。
 - 立即一次性任务的 DAG 定义只有 `agent-once` 一个；旧版本创建的 `agent-once-<id>` 任务仍可查询、取消和看日志，但不影响新任务。
 - DAG 顶层标签：所有 DAG 只带固定低基数标签 `agent-task`，一次性任务（共享 `agent-once` 和各自独立的 `agent-once-<id>`）带 `agent-once`，周期任务带 `agent-periodic`。不把任务 id 写进 DAG 顶层标签，因为 Dagu UI 的标签下拉会列出每个不同取值，逐任务值会把下拉塞满；任务 id 仍在 DAG 名和网关索引里。立即一次性任务启动时不再追加运行级标签，Dagu 会自动把 DAG 标签记在运行上，且立即一次性任务的 `run_id` 就是任务 id。Dagu UI 的 Workflows 页支持按标签过滤，`agent-once` 只看一次性任务，`agent-periodic` 只看周期任务，`!agent-once` 可反选；REST API `GET /api/v1/dags?labels=` 和 `dagu history --labels` 支持同样语法（逗号 AND、`!` 取反、`*`/`?` 通配）。
 - Dagu 的 `Active only`（API `active=true`）只返回未 suspend 且带 schedule 或 restart policy 的 DAG。立即一次性任务共享无调度的 `agent-once`，完成后自动不出现在该视图。延时一次性任务进入终态（成功、失败等）后，网关会更新它的 DAG 定义去掉 `at` 调度；运行历史、prompt 和标签保留，DAG 在普通列表和标签筛选中仍可见但不再出现在 `Active only` 视图。该更新失败时任务状态不变，查询结果的 `dagu_error` 会带上失败原因，下次查询会重试。
 - 立即一次性任务取消只停止或移除本次运行，不会对共享 `agent-once` 执行 `suspend`。延时一次性任务取消时，如果还没触发，会先 `suspend` 再删除自己的 DAG，避免以后恢复调度或调度器重启时补跑；如果已经触发，会停止或移除本次运行并 `suspend`，保留运行历史。
 - 删除任务：`DELETE /v1/tasks/{id}`。运行中返回 409 `task_active`，需要先取消并等待运行停止。立即一次性任务只删除自己的运行记录，共享的 `agent-once` 和其他一次性任务不受影响；旧的 `agent-once-<id>` 会删除自己的运行记录和旧 DAG。延时一次性任务停用调度，删除自己的全部运行记录和独立 DAG。周期任务停用调度，删除全部运行记录和它自己的周期 DAG。删除同时清理 prompt 文件和任务索引，不可恢复。
 - 删除周期任务后，如果再用同一个 `slug` 创建新任务，网关会在创建 DAG 后显式设置 `suspend: false`，解除 Dagu 可能保留的同名 DAG 暂停状态。
-- 列表和详情包含 `name`、`slug`、`description`、`kind`（`once` 或 `periodic`）、`schedule`、`run_at`、`run_id` 和最近一次的 `run_status`。`schedule` 只在周期任务有值；`run_at` 只在延时一次性任务有值，立即一次性任务和周期任务为 `null`。
+- 列表和详情包含 `name`、`slug`、`description`、`kind`（`once` 或 `periodic`）、`schedule`、`run_at`、`workday_only`、`run_id` 和最近一次的 `run_status`。`schedule` 只在周期任务有值；`run_at` 只在延时一次性任务有值，立即一次性任务和周期任务为 `null`；`workday_only` 只在周期任务有值，一次性任务和本次改动前创建的旧周期任务为 `null`。
 - 延时一次性任务的 DAG description 写成 `name：description`，没传 `description` 时只写 `name`；立即一次性任务的 DAG description 固定为 `cyolo 网关一次性任务`。
 - 失败状态是 `failed`，不自动重试。
 - `GET /v1/tasks/{id}/runs` 返回 `task_id`、`kind`、`runs` 和 `next_cursor`。每个运行包含 `run_id`、`run_status`、`started_at`、`finished_at`。周期任务和延时一次性任务按 Dagu 的顺序返回历史运行，最新在前；`limit` 控制每页数量，`next_cursor` 非空时把它作为 `cursor` 查询下一页。立即一次性任务只有一次运行，接口只返回它自己的那一条，不会带出共享 `agent-once` 的其他运行。
@@ -96,7 +97,7 @@
 - 三个 DAG 模板在 `plugins/agent-gateway/gateway/templates/`：`pi-default-cron.yaml.tmpl` 给周期任务，`pi-default.yaml.tmpl` 给立即一次性任务，`pi-default-at.yaml.tmpl` 给延时一次性任务。模板里的 `@@...@@` 占位符由网关渲染时替换，提示词原文不进入模板。
 - DAG 定义在创建任务时渲染一次并存入 Dagu。之后修改模板文件，已保存的 DAG 定义不会自动跟着变。
 - 立即一次性任务共用 `agent-once`，下次创建立即一次性任务时会用新模板更新这份共享 DAG。延时一次性任务的 DAG 各自独立，只在创建时和终态清理调度时渲染。
-- 周期任务的 DAG 各自独立，只在创建时和 `PATCH /v1/tasks/{id}` 修改 `name`、`description` 或 `schedule` 时重新渲染。修改模板或标签规则后，用 `plugins/agent-gateway/bin/cyolo-agent-gateway-sync-dags [--config <config.json>] [--dry-run]` 按当前模板同步索引里仍存在的所有 DAG：周期任务保留停用状态，已终态或已取消的延时一次性任务保持无调度形态，缺标签的旧 DAG 会补上新标签。单改某个周期任务也可以传当前 `description` 原值调用 `PATCH`。
+- 周期任务的 DAG 各自独立，只在创建时和 `PATCH /v1/tasks/{id}` 修改 `name`、`description`、`schedule` 或 `workday_only` 时重新渲染。修改模板或标签规则后，用 `plugins/agent-gateway/bin/cyolo-agent-gateway-sync-dags [--config <config.json>] [--dry-run]` 按当前模板同步索引里仍存在的所有 DAG：周期任务保留停用状态，已终态或已取消的延时一次性任务保持无调度形态，缺标签的旧 DAG 会补上新标签。单改某个周期任务也可以传当前 `description` 原值调用 `PATCH`。
 - 改完模板并重启网关后，建议用临时周期任务跑一轮，确认新模板的内容在真实链路里生效。
 
 ## 安全防线

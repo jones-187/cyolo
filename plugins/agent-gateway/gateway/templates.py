@@ -56,6 +56,23 @@ def _yaml_quote(value, label):
     return "'" + value.replace("'", "''") + "'"
 
 
+def _workday_gate(settings):
+    """生成周期任务里按中国法定工作日跳过本次运行的 shell 片段。
+
+    检查脚本和 headless 脚本在宿主同一个 bin 目录；脚本缺文件或执行失败时
+    落回继续运行，避免误跳过正常工作日的任务。
+    """
+    checker = Path(settings["headless_script"]).parent / "cyolo-workday-check"
+    checker_path = _safe_path(str(checker), "workday_check")
+    return (
+        f"      daycheck=$('{checker_path}' 2>/dev/null) || daycheck='run'\n"
+        "      if [ \"${daycheck%% *}\" = 'skip' ]; then\n"
+        "        echo \"非工作日，跳过本次运行：$daycheck\"\n"
+        "        exit 0\n"
+        "      fi\n"
+    )
+
+
 def render_pi_task(
     template_name,
     *,
@@ -69,6 +86,7 @@ def render_pi_task(
     description=None,
     slug=None,
     drop_schedule=False,
+    workday_only=False,
 ):
     """渲染一份一次性、延时一次性或周期 pi 任务的 DAG YAML。"""
     validate_task_id(task_id)
@@ -101,6 +119,8 @@ def render_pi_task(
         except ValueError as exc:
             raise TemplateError(str(exc)) from None
         template_path = TEMPLATE_DIR / f"{template_name}-cron.yaml.tmpl"
+    if workday_only and normalized_schedule is None:
+        raise TemplateError("只有周期任务支持 workday_only")
     if not template_path.is_file():
         raise TemplateError(f"找不到模板：{template_name}")
     if description is None:
@@ -133,6 +153,9 @@ def render_pi_task(
     )
     if normalized_schedule is not None:
         values["@@SCHEDULE@@"] = normalized_schedule
+    values["@@WORKDAY_GATE@@"] = (
+        _workday_gate(settings) if workday_only else ""
+    )
     if normalized_run_at is not None:
         values["@@SCHEDULE_BLOCK@@"] = (
             ""

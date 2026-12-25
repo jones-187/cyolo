@@ -54,6 +54,7 @@ def desired_spec(gateway, task):
             profile["template"],
             schedule=task.get("schedule"),
             description=_dag_description(task, "周期任务"),
+            workday_only=bool(task.get("workday_only")),
             **common,
         )
         return spec, False
