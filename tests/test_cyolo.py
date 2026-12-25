@@ -73,7 +73,6 @@ class CyoloCliTests(unittest.TestCase):
             if not (skill / "modsearch").exists() and not (skill / "modsearch").is_symlink():
                 (skill / "modsearch").symlink_to(package / "skills" / "modsearch", target_is_directory=True)
             (package / "skills" / "modsearch").mkdir(parents=True, exist_ok=True)
-            (home / ".modsearch").mkdir(exist_ok=True)
             env = {
                 "PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home), "HOST_USER": "tester",
                 "HOST_UID": "1001", "HOST_GID": "1001", "FAKE_DOCKER_STATE": json.dumps(state),
@@ -339,28 +338,24 @@ class CyoloCliTests(unittest.TestCase):
         self.assertFalse(any("/bin/sh" in c for c in calls))
 
     def test_help_works_without_docker_or_mapped_directory(self):
-        with tempfile.TemporaryDirectory() as td:
-            for args in (("--help",), ("-h",), ("help",), ("help", "clean")):
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            for args in (("--help",), ("help",)):
                 with self.subTest(args=args):
                     result, calls = self.run_cli(td, *args)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("用法：", result.stdout)
                     self.assertIsNone(result.stderr or None)
                     self.assertEqual(calls, [])
-            result, calls = self.run_cli(td, "--help")
+            result, _ = self.run_cli(td, "--help")
             self.assertIn("cyolo clean", result.stdout)
             self.assertIn("--allow-version-mismatch", result.stdout)
-            result, _ = self.run_cli(td, "help", "clean")
-            self.assertIn("SIGTERM", result.stdout)
 
     def test_clean_help_does_not_touch_docker(self):
         with tempfile.TemporaryDirectory() as td:
-            for flag in ("-h", "--help"):
-                with self.subTest(flag=flag):
-                    result, calls = self.run_cli(td, "clean", flag)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("用法：cyolo clean", result.stdout)
-                    self.assertEqual(calls, [])
+            result, calls = self.run_cli(td, "clean", "--help")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("用法：cyolo clean", result.stdout)
+            self.assertEqual(calls, [])
 
     def test_pi_help_still_passes_to_pi(self):
         result, calls = self.run_cli(tempfile.gettempdir(), "pi", "--help")

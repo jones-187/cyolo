@@ -20,14 +20,14 @@ usage() {
       启动并进入共享 Pi 容器；裸 cyolo 和 cyolo pi 等价。
   cyolo clean
       查看容器内 Pi 进程，确认后全部终止。用法见 cyolo clean --help。
-  cyolo help | cyolo --help | cyolo -h
+  cyolo help | cyolo --help
       显示本帮助。
 
 启动参数：
   --build                     先检查并构建镜像、启动容器，再进入 Pi。
   --allow-version-mismatch    宿主与容器 Pi 版本不一致时仍启动。
   -- <Pi 参数>                 -- 后的参数原样传给 Pi。
-  --help                      启动路径里的 --help 属于 Pi；看 cyolo 帮助请用 cyolo --help。
+  --help                      只有第一个参数是 --help 或 help 时显示 cyolo 帮助；其余位置（如 cyolo pi --help）的 --help 传给 Pi。
 
 旧入口 cc、claude、cx、codex 已停止维护，仅保留警告和旧行为。
 EOF
@@ -67,7 +67,7 @@ legacy() {
 clean_sessions() {
     local output annotated state row pid started elapsed rss terminal clients answer
     local -a lines pids
-    if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    if [[ ${1:-} == --help ]]; then
         clean_usage
         exit 0
     fi
@@ -123,13 +123,8 @@ clean_sessions() {
 }
 
 case ${1:-} in
-    help|-h|--help)
-        shift
-        case ${1:-} in
-            '') usage ;;
-            clean) clean_usage ;;
-            *) usage ;;
-        esac
+    help|--help)
+        usage
         exit 0 ;;
     cc|claude|cx|codex) legacy "$@" ;;
     clean) shift; clean_sessions "$@"; exit 0 ;;
