@@ -13,6 +13,34 @@ IMAGE=cyolo-pi:latest
 
 die() { printf 'cyolo: %s\n' "$*" >&2; exit 1; }
 
+usage() {
+    cat <<'EOF'
+用法：
+  cyolo [pi] [--build] [--allow-version-mismatch] [-- <Pi 参数>]
+      启动并进入共享 Pi 容器；裸 cyolo 和 cyolo pi 等价。
+  cyolo clean
+      查看容器内 Pi 进程，确认后全部终止。用法见 cyolo clean --help。
+  cyolo help | cyolo --help | cyolo -h
+      显示本帮助。
+
+启动参数：
+  --build                     先检查并构建镜像、启动容器，再进入 Pi。
+  --allow-version-mismatch    宿主与容器 Pi 版本不一致时仍启动。
+  -- <Pi 参数>                 -- 后的参数原样传给 Pi。
+  --help                      启动路径里的 --help 属于 Pi；看 cyolo 帮助请用 cyolo --help。
+
+旧入口 cc、claude、cx、codex 已停止维护，仅保留警告和旧行为。
+EOF
+}
+
+clean_usage() {
+    cat <<'EOF'
+用法：cyolo clean
+列出容器内 Pi 进程及终端状态，输入 yes 后向全部进程发送 SIGTERM。
+不接受其他参数。
+EOF
+}
+
 legacy() {
     local tool=$1 extra=${2:-} directory container command
     printf '警告：Claude/Codex Docker YOLO 已停止维护；旧入口仍可使用。\n' >&2
@@ -39,6 +67,10 @@ legacy() {
 clean_sessions() {
     local output annotated state row pid started elapsed rss terminal clients answer
     local -a lines pids
+    if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+        clean_usage
+        exit 0
+    fi
     if (($#)); then die 'clean 不接受参数；直接执行 cyolo clean。'; fi
     command -v docker >/dev/null || die '找不到 Docker 命令。'
     command -v python3 >/dev/null || die '配对终端需要宿主 python3，未找到。'
@@ -91,6 +123,14 @@ clean_sessions() {
 }
 
 case ${1:-} in
+    help|-h|--help)
+        shift
+        case ${1:-} in
+            '') usage ;;
+            clean) clean_usage ;;
+            *) usage ;;
+        esac
+        exit 0 ;;
     cc|claude|cx|codex) legacy "$@" ;;
     clean) shift; clean_sessions "$@"; exit 0 ;;
     pi) shift ;;

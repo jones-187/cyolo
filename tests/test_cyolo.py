@@ -338,6 +338,37 @@ class CyoloCliTests(unittest.TestCase):
         self.assertIn("不是终端", result.stderr)
         self.assertFalse(any("/bin/sh" in c for c in calls))
 
+    def test_help_works_without_docker_or_mapped_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            for args in (("--help",), ("-h",), ("help",), ("help", "clean")):
+                with self.subTest(args=args):
+                    result, calls = self.run_cli(td, *args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("用法：", result.stdout)
+                    self.assertIsNone(result.stderr or None)
+                    self.assertEqual(calls, [])
+            result, calls = self.run_cli(td, "--help")
+            self.assertIn("cyolo clean", result.stdout)
+            self.assertIn("--allow-version-mismatch", result.stdout)
+            result, _ = self.run_cli(td, "help", "clean")
+            self.assertIn("SIGTERM", result.stdout)
+
+    def test_clean_help_does_not_touch_docker(self):
+        with tempfile.TemporaryDirectory() as td:
+            for flag in ("-h", "--help"):
+                with self.subTest(flag=flag):
+                    result, calls = self.run_cli(td, "clean", flag)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("用法：cyolo clean", result.stdout)
+                    self.assertEqual(calls, [])
+
+    def test_pi_help_still_passes_to_pi(self):
+        result, calls = self.run_cli(tempfile.gettempdir(), "pi", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("用法：", result.stdout)
+        call = next(c for c in calls if c[:1] == ["exec"] and "-it" in c)
+        self.assertEqual(call[-2:], ["pi", "--help"])
+
     def test_clean_rejects_arguments(self):
         result, _ = self.run_cli(tempfile.gettempdir(), "clean", "all")
         self.assertNotEqual(result.returncode, 0)
