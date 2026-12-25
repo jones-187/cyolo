@@ -90,6 +90,8 @@ wl-paste --list-types
 
 `plugins/` 下放可选功能，不安装不影响 cyolo 核心。目前有 `plugins/agent-gateway/`：宿主网关、Dagu 调度模板、部署样例、工作区默认文件安装命令和 `agent-schedule` Skill，让容器里的 `pi` 通过 HTTP 预约、查询和删除一次性或周期无头任务。任务灵活要求推荐写在专用工作目录的 `AGENTS.md`。安装、配置和卸载见 `plugins/agent-gateway/README.md`。
 
+还有 `plugins/local-mcp/`：给 Chrome 扩展 MCP SuperAssistant G 用的本地 MCP Server，监听宿主 `0.0.0.0:3006` 的 `/mcp`，提供只读调查、按方案实现和查看 diff 三个工具；每次调用临时进容器执行无头 Pi，不常驻容器、不改 Compose 配置。安装、安全边界和卸载见 `plugins/local-mcp/README.md`。
+
 创建或重建容器之前，入口会用 `docker compose config --format json` 解析挂载，逐个检查读写挂载的宿主目录：`$HOME` 下缺失的目录以宿主用户建好，不可写的直接拒绝创建容器并给出 `sudo chown` 命令；不在 `$HOME` 下的缺失路径不会自动创建，同样拒绝创建容器。判据是宿主用户能不能在目录里建文件，不是属主是否本人（`/tmp` 属主是 root 但可写）。原因是 Docker 在 bind 源路径缺失时会以 root 建一个空目录，容器用户随后写不进去，而且只有需要写该目录的工具有反应——itl-api 的登录 token 就因为写不进 `~/.cache/itl-api` 而失败，`token show` 这类只读命令看起来一切正常。因此入口额外需要宿主有 `python3`。
 
 在 `~/.bashrc` 中加入下面的函数，可以在任意新开的 Bash 终端使用 `cyolo`。函数只调用仓库入口，不复制业务逻辑。

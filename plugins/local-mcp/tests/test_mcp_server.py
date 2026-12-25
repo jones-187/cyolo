@@ -1,0 +1,418 @@
+import http.client
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN_DIR))
+
+from local_mcp import mcp_server
+
+
+class ServerHarness:
+    def __init__(self, config):
+        self.server = mcp_server.create_server(config)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+
+    def request(self, method, path, payload=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        body = None
+        request_headers = dict(headers or {})
+        if payload is not None:
+            if isinstance(payload, (dict, list)):
+                body = json.dumps(payload).encode("utf-8")
+                request_headers.setdefault("Content-Type", "application/json")
+            else:
+                body = payload.encode("utf-8")
+        connection.request(method, path, body=body, headers=request_headers)
+        response = connection.getresponse()
+        raw = response.read()
+        response_headers = dict(response.getheaders())
+        connection.close()
+        parsed = None
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except json.JSONDecodeError:
+                parsed = raw.decode("utf-8", "replace")
+        return response.status, response_headers, parsed
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+
+class McpServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workdir = Path(self.tmp.name) / "repo"
+        self.workdir.mkdir()
+        self.config = mcp_server.LocalMcpConfig(
+            host="127.0.0.1",
+            port=0,
+            workdir=self.workdir,
+            timeout=110,
+            max_output=1200,
+        )
+        self.harness = ServerHarness(self.config)
+        self.original_headless = mcp_server.HEADLESS_SCRIPT
+        self.original_path = os.environ.get("PATH")
+
+    def tearDown(self):
+        mcp_server.HEADLESS_SCRIPT = self.original_headless
+        if self.original_path is not None:
+            os.environ["PATH"] = self.original_path
+        self.harness.close()
+        self.tmp.cleanup()
+
+    def rpc(self, method, params=None, message_id=1, headers=None):
+        payload = {"jsonrpc": "2.0", "id": message_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        return self.harness.request("POST", "/mcp", payload, headers=headers)
+
+    def make_fake_headless(self, body):
+        script = Path(self.tmp.name) / "fake-headless.sh"
+        script.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body, encoding="utf-8")
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        mcp_server.HEADLESS_SCRIPT = script
+        return script
+
+    def test_initialize_and_cors(self):
+        origin = "chrome-extension://abcdefghijklmnop"
+        status, headers, body = self.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+            headers={"Origin": origin},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Mcp-Session-Id") is not None, True)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+        self.assertIn("Mcp-Session-Id", headers.get("Access-Control-Expose-Headers", ""))
+        self.assertIn("Mcp-Protocol-Version", headers.get("Access-Control-Expose-Headers", ""))
+        result = body["result"]
+        self.assertEqual(result["protocolVersion"], "2025-06-18")
+        self.assertEqual(result["serverInfo"]["name"], "cyolo-local-mcp")
+        self.assertIn("tools", result["capabilities"])
+
+        status, headers, body = self.rpc(
+            "initialize",
+            {"protocolVersion": "2099-01-01", "capabilities": {}},
+            headers={"Origin": "http://localhost:3006"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "http://localhost:3006")
+        self.assertEqual(body["result"]["protocolVersion"], mcp_server.DEFAULT_PROTOCOL_VERSION)
+
+    def test_cors_preflight_and_rejected_origin(self):
+        status, headers, body = self.harness.request(
+            "OPTIONS",
+            "/mcp",
+            headers={
+                "Origin": "chrome-extension://abcdefghijklmnop",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type, mcp-session-id",
+            },
+        )
+        self.assertEqual(status, 204)
+        self.assertEqual(
+            headers.get("Access-Control-Allow-Origin"),
+            "chrome-extension://abcdefghijklmnop",
+        )
+        allow_headers = headers.get("Access-Control-Allow-Headers", "")
+        for name in (
+            "Content-Type",
+            "Authorization",
+            "Accept",
+            "Last-Event-ID",
+            "Mcp-Session-Id",
+            "Mcp-Protocol-Version",
+        ):
+            self.assertIn(name, allow_headers)
+
+        status, headers, body = self.rpc(
+            "ping",
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(status, 403)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_ping_returns_fast(self):
+        started = time.monotonic()
+        status, headers, body = self.rpc("ping")
+        elapsed = time.monotonic() - started
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"jsonrpc": "2.0", "id": 1, "result": {}})
+        self.assertLess(elapsed, 1)
+
+    def test_notification_returns_202(self):
+        status, headers, body = self.harness.request(
+            "POST",
+            "/mcp",
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        self.assertEqual(status, 202)
+        self.assertIsNone(body)
+
+    def test_tools_list_and_timeout_in_first_58_chars(self):
+        status, headers, body = self.rpc("tools/list")
+        self.assertEqual(status, 200)
+        tools = body["result"]["tools"]
+        self.assertEqual([tool["name"] for tool in tools], ["investigate", "implement", "get_diff"])
+        for tool in tools:
+            description = tool["description"]
+            one_liner = description.strip().replace("\n", " ")[:58]
+            self.assertIn("110 秒", one_liner, f"{tool['name']} 的紧凑模式摘要必须看到超时")
+            self.assertIn("inputSchema", tool)
+        by_name = {tool["name"]: tool for tool in tools}
+        self.assertEqual(by_name["investigate"]["inputSchema"]["required"], ["query"])
+        self.assertEqual(by_name["implement"]["inputSchema"]["required"], ["plan"])
+        self.assertEqual(by_name["investigate"]["annotations"]["readOnlyHint"], True)
+        self.assertEqual(by_name["implement"]["annotations"]["readOnlyHint"], False)
+
+    def test_invalid_params_return_400_and_minus_32602(self):
+        cases = [
+            ("tools/call", {"name": "investigate", "arguments": {}}),
+            ("tools/call", {"name": "investigate", "arguments": {"query": 123}}),
+            ("tools/call", {"name": "investigate", "arguments": {"query": "  "}}),
+            ("tools/call", {"name": "investigate", "arguments": {"query": "x", "scope": []}}),
+            ("tools/call", {"name": "investigate", "arguments": {"query": "x", "extra": 1}}),
+            ("tools/call", {"name": "implement", "arguments": {}}),
+            ("tools/call", {"name": "implement", "arguments": {"plan": ""}}),
+            ("tools/call", {"name": "implement", "arguments": {"plan": "x", "bad": 1}}),
+            ("tools/call", {"name": "get_diff", "arguments": {"target": "/etc/passwd"}}),
+            ("tools/call", {"name": "get_diff", "arguments": {"target": 123}}),
+            ("tools/call", {"name": "unknown", "arguments": {}}),
+            ("tools/call", {"arguments": {}}),
+            ("tools/call", {"name": "get_diff", "arguments": []}),
+        ]
+        for method, params in cases:
+            status, headers, body = self.rpc(method, params)
+            self.assertEqual(status, 400, params)
+            self.assertIn("error", body, params)
+            self.assertEqual(body["error"]["code"], -32602, params)
+            self.assertTrue(
+                body["error"]["message"].startswith("Input validation error:"),
+                body["error"]["message"],
+            )
+
+    def test_tools_call_requires_object_arguments(self):
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "get_diff", "arguments": "not-an-object"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"]["code"], -32602)
+
+    def test_parse_error_and_unknown_method(self):
+        status, headers, body = self.harness.request("POST", "/mcp", "{not-json")
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"]["code"], -32700)
+
+        status, headers, body = self.rpc("resources/list")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["error"]["code"], -32601)
+
+    def test_http_routes(self):
+        status, headers, body = self.harness.request("GET", "/mcp")
+        self.assertEqual(status, 405)
+        status, headers, body = self.harness.request("GET", "/")
+        self.assertEqual(status, 405)
+        status, headers, body = self.harness.request("POST", "/other", {"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        self.assertEqual(status, 404)
+        status, headers, body = self.harness.request("DELETE", "/mcp")
+        self.assertEqual(status, 204)
+
+    def test_investigate_calls_headless_and_redacts(self):
+        capture = Path(self.tmp.name) / "capture"
+        token = "real" + "token1234567890"
+        password = "real" + "-password-123"
+        self.make_fake_headless(
+            f'cat > "{capture}.stdin"\n'
+            f'printf \'%s\\n\' "$@" > "{capture}.args"\n'
+            "printf '结论：找到原因。\\n'\n"
+            "printf 'Authorization: Bear" + "er " + token + "\\n'\n"
+            "printf 'password = \"" + password + "\"\\n'\n"
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "investigate", "arguments": {"query": "为什么测试失败?", "scope": "src"}},
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("结论：找到原因。", text)
+        self.assertNotIn(token, text)
+        self.assertNotIn(password, text)
+        self.assertIn("[已脱敏:header]", text)
+        self.assertIn("[已脱敏:secret_assignment]", text)
+        self.assertIn("[敏感信息已自动脱敏 2 处]", text)
+        self.assertIn("为什么测试失败?", Path(f"{capture}.stdin").read_text(encoding="utf-8"))
+        args = Path(f"{capture}.args").read_text(encoding="utf-8")
+        self.assertIn("investigate", args)
+        self.assertIn("--timeout", args)
+
+    def test_implement_requires_plan_and_uses_implement_mode(self):
+        capture = Path(self.tmp.name) / "implement"
+        self.make_fake_headless(
+            f'cat > "{capture}.stdin"\n'
+            f'printf \'%s\\n\' "$@" > "{capture}.args"\n'
+            "printf '改动摘要：a.py\\n'\n"
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "implement", "arguments": {"plan": "修改 a.py 并运行测试"}},
+        )
+        self.assertEqual(status, 200)
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("改动摘要：a.py", text)
+        self.assertIn("implement", Path(f"{capture}.args").read_text(encoding="utf-8"))
+        prompt = Path(f"{capture}.stdin").read_text(encoding="utf-8")
+        self.assertIn("不要执行 git commit", prompt)
+        self.assertIn("修改 a.py 并运行测试", prompt)
+
+    def test_headless_timeout_and_error_are_reported_and_redacted(self):
+        self.make_fake_headless(
+            "printf '部分输出 token = \"real-secret-value\"\\n'\n"
+            "exit 124\n"
+        )
+        self.config.timeout = 1
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "investigate", "arguments": {"query": "查超时"}},
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        text = result["content"][0]["text"]
+        self.assertIn("超过约 1 秒上限", text)
+        self.assertIn("部分输出", text)
+        self.assertNotIn("real-secret-value", text)
+        self.assertIn("[已脱敏:secret_assignment]", text)
+
+        self.make_fake_headless("echo '致命错误' >&2\nexit 2\n")
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "investigate", "arguments": {"query": "查失败"}},
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("退出码 2", result["content"][0]["text"])
+        self.assertIn("致命错误", result["content"][0]["text"])
+
+    def test_truncates_long_output(self):
+        self.make_fake_headless(
+            "python3 -c \"print('A' * 3000 + ' END')\"\n"
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "investigate", "arguments": {"query": "长输出"}},
+        )
+        text = body["result"]["content"][0]["text"]
+        self.assertIn("[...输出过长，已截断...]", text)
+        self.assertLessEqual(len(text), self.config.max_output)
+        self.assertTrue(text.endswith(" END"))
+
+    def install_fake_docker(self, body):
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        docker = bin_dir / "docker"
+        docker.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body, encoding="utf-8")
+        docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
+        os.environ["PATH"] = f"{bin_dir}:{self.original_path or ''}"
+        return docker
+
+    def test_get_diff_status_and_redacted_diff(self):
+        secret_value = "real" + "-secret-value"
+        diff_line = "+token = \"" + secret_value + "\""
+        self.install_fake_docker(
+            'if [[ " $* " == *" status "* ]]; then\n'
+            "  printf '## main\\n M a.py\\n'\n"
+            "elif [[ \" $* \" == *\" diff \"* ]]; then\n"
+            "  printf 'diff --git a/a.py b/a.py\\n%s\\n' " + "'" + diff_line + "'" + "\n"
+            "fi\n"
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "get_diff", "arguments": {}},
+        )
+        self.assertEqual(status, 200)
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("## git status", text)
+        self.assertIn("M a.py", text)
+        self.assertNotIn(secret_value, text)
+        self.assertIn("[已脱敏:secret_assignment]", text)
+
+    def test_get_diff_falls_back_when_no_head(self):
+        self.install_fake_docker(
+            'if [[ " $* " == *" status "* ]]; then\n'
+            "  printf '## main\\n?? new.py\\n'\n"
+            "elif [[ \" $* \" == *\" diff \"* && \" $* \" == *\" HEAD \"* ]]; then\n"
+            "  printf 'fatal: ambiguous argument HEAD\\n' >&2\n"
+            "  exit 128\n"
+            'elif [[ " $* " == *" --cached "* ]]; then\n'
+            "  printf 'cached change\\n'\n"
+            "else\n"
+            "  printf 'unstaged change\\n'\n"
+            "fi\n"
+        )
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "get_diff", "arguments": {}},
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], False)
+        text = result["content"][0]["text"]
+        self.assertIn("cached change", text)
+        self.assertIn("unstaged change", text)
+
+    def test_get_diff_reports_not_git_repo(self):
+        self.install_fake_docker("printf 'fatal: not a git repository\\n' >&2\nexit 128\n")
+        status, headers, body = self.rpc(
+            "tools/call",
+            {"name": "get_diff", "arguments": {}},
+        )
+        result = body["result"]
+        self.assertEqual(result["isError"], True)
+        self.assertIn("无法读取 git 状态", result["content"][0]["text"])
+
+    def test_config_validation(self):
+        with self.assertRaises(SystemExit):
+            mcp_server.build_config(
+                mcp_server.parse_args(["--timeout", "116", "--workdir", str(self.workdir)])
+            )
+        with self.assertRaises(SystemExit):
+            mcp_server.build_config(
+                mcp_server.parse_args(["--workdir", "/etc"])
+            )
+        with self.assertRaises(SystemExit):
+            mcp_server.build_config(
+                mcp_server.parse_args(["--max-output", "10"])
+            )
+
+    def test_run_process_timeout_kills_process_group(self):
+        started = time.monotonic()
+        result = mcp_server.run_process(["sleep", "5"], timeout=0.2)
+        elapsed = time.monotonic() - started
+        self.assertTrue(result.timed_out)
+        self.assertLess(elapsed, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

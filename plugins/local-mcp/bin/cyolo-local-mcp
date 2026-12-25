@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+
+# 宿主共享环境文件（0600）只在进程内读取，值不写入命令行、日志或仓库。
+if [[ -r "$HOME/.config/cyolo/env" ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "$HOME/.config/cyolo/env"
+    set +a
+fi
+
+exec python3 "$PLUGIN_DIR/local_mcp/mcp_server.py" "$@"

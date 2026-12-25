@@ -16,6 +16,6 @@
 - 普通启动不隐含构建。Pi 版本不一致立即失败并给出准确更新/应急命令；跳过参数只影响版本检查。
 - 宿主和容器共享 Pi 配置与会话，不恢复已删除的审批扩展，不新增 MCP。生产查询保留人工确认例外。
 - 环境变量使用自动传递加黑名单。只在本次执行中传递，不能生成纳入版本控制的 secret 文件。
-- 只支持终端启动。窄例外：仅允许可选插件 `plugins/agent-gateway/` 通过 `plugins/agent-gateway/bin/cyolo-headless-pi.sh` 用 `docker exec -i --user jones pi_yolo_env pi -p --no-session` 无头调用 `pi`，cwd 仅限 `$HOME/projects` 与 `/tmp`，不经过 `bin/cyolo` 的版本检查。其他无终端支持仍禁止；不要增加自动重试、锁、审批代理或其他未经确认的生产行为。
+- 只支持终端启动。窄例外：仅允许可选插件 `plugins/agent-gateway/` 通过 `plugins/agent-gateway/bin/cyolo-headless-pi.sh` 和 `plugins/local-mcp/` 通过 `plugins/local-mcp/bin/cyolo-local-mcp-headless-pi.sh` 用 `docker exec -i --user jones pi_yolo_env` 无头调用 `pi -p --no-session`（local-mcp 还带 `--no-mcp`，只读调查模式另加只读扩展），cwd 仅限 `$HOME/projects` 与 `/tmp`，不经过 `bin/cyolo` 的版本检查。其他无终端支持仍禁止；不要增加自动重试、锁、审批代理或其他未经确认的生产行为。
 - 测试通过 `cyolo` 命令入口验证外部行为，Docker 可作为系统边界替身。测试只依赖本仓库，不调用外部仓库脚本或路径。真实验证不得执行生产 SQL。
 - 修改其他仓库时先核对其规范和已有未提交内容，只提交本次必要修改。
