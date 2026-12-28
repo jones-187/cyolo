@@ -63,6 +63,9 @@ curl --noproxy '*' -sS -X POST "$GW/v1/tasks/<id>/run" \
 curl --noproxy '*' -sS "$GW/v1/tasks" -H "Authorization: Bearer $TOKEN"
 curl --noproxy '*' -sS "$GW/v1/tasks/<id>" -H "Authorization: Bearer $TOKEN"
 
+# 读取任务当前 prompt 原文；不需要任务跑过，也不需要解析运行日志
+curl --noproxy '*' -sS "$GW/v1/tasks/<id>/prompt" -H "Authorization: Bearer $TOKEN"
+
 # 修改周期任务：只传要改的字段；任务排队或运行中只能改 prompt
 curl --noproxy '*' -sS -X PATCH "$GW/v1/tasks/<id>" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -103,6 +106,7 @@ curl --noproxy '*' -sS -X DELETE "$GW/v1/tasks/<id>" \
 - 修改周期任务用 `PATCH /v1/tasks/<id>`，请求体只允许 `prompt`、`name`、`description`、`schedule`、`workday_only`，至少提供一个字段；一次性任务（含延时一次性）返回 409 `not_supported`，未知字段返回 400，`slug` 和 `profile` 不能改。`prompt` 只重写任务 prompt 文件，下次运行生效，运行中也可改；改 `name`、`description`、`schedule` 或 `workday_only` 会更新 DAG 定义，任务排队或运行中返回 409 `task_active`。返回更新后的任务视图，任务 id、DAG 名和运行历史不变。
 - 周期任务某次运行失败只体现在 `run_status`，不会停掉调度，也不会自动重试。
 - `GET /v1/tasks/<id>/runs` 返回运行历史，字段有 `run_id`、`run_status`、`started_at`、`finished_at`，以及 `next_cursor`。默认返回 20 条，`limit` 范围 1 到 100；把 `next_cursor` 作为 `cursor` 查询更早的页面。立即一次性任务只返回它自己的那一次运行；延时一次性任务和周期任务列出该任务 DAG 的全部历史运行，最新在前。
+- `GET /v1/tasks/<id>/prompt` 返回 `{task_id, prompt}`，直接读任务当前 prompt 原文；不需要任务运行过，修改 prompt 前可用它核对。prompt 文件缺失返回 404 `prompt_missing`。
 - `GET /v1/tasks/<id>/log` 默认返回最近一次运行的 `stdout` 和 `stderr`，也可以用 `?run_id=<run_id>` 查看历史某一次运行。每路最多最后 200 行、最多 2 万字符，可能被截断时看 `truncated` 字段。立即一次性任务只能查自己的运行；延时一次性任务还没到时间时返回 404 `no_run`；未知的运行 ID 返回 404 `run_not_found`。失败原因先看这里，不需要直接读宿主机 Dagu 目录。
 - `disable` 只支持周期任务；对一次性任务（含延时一次性）返回 409 `not_supported`。
 - 对立即一次性任务执行 `cancel` 只取消这一次运行，不会停用共享的 `agent-once`，不影响其他一次性任务。对延时一次性任务执行 `cancel`，触发前会移除 DAG 让它以后也不会运行；已经触发时会停止或移除本次运行。

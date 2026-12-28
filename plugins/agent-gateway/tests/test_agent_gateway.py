@@ -1071,6 +1071,32 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(log["run_status"], "failed")
         self.assertEqual(log["stderr"], "periodic fail\n")
 
+    def test_get_task_prompt_returns_stored_text_without_running(self):
+        view = self.gateway.create_task(
+            {"prompt": "原始需求\n包含中文", "slug": "prompt-read", "schedule": "0 9 * * *", "workday_only": False}
+        )
+        payload = self.gateway.get_task_prompt(view["id"])
+        self.assertEqual(payload, {"task_id": view["id"], "prompt": "原始需求\n包含中文"})
+        self.gateway.update_task(view["id"], {"prompt": "更新后的需求"})
+        self.assertEqual(
+            self.gateway.get_task_prompt(view["id"])["prompt"],
+            "更新后的需求",
+        )
+
+    def test_get_task_prompt_rejects_unknown_task_and_missing_file(self):
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task_prompt("missing00000")
+        self.assertEqual(ctx.exception.status, 404)
+        view = self.gateway.create_task(
+            {"prompt": "temp", "slug": "prompt-missing", "schedule": "0 9 * * *", "workday_only": False}
+        )
+        prompt_file = Path(self.config["state_dir"]) / "prompts" / f"{view['id']}.txt"
+        prompt_file.unlink()
+        with self.assertRaises(GatewayError) as ctx:
+            self.gateway.get_task_prompt(view["id"])
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertEqual(ctx.exception.code, "prompt_missing")
+
     def test_get_task_log_without_run_returns_404(self):
         view = self.gateway.create_task({"prompt": "hi", "schedule": "0 9 * * *", "workday_only": False})
         with self.assertRaises(GatewayError) as ctx:
@@ -1666,6 +1692,16 @@ class ProfilesHttpTest(unittest.TestCase):
         self.assertEqual(payload["run_id"], "manual-run-1")
         status, _ = self._post(f"/v1/tasks/{view['id']}/run", None, {})
         self.assertEqual(status, 401)
+
+    def test_get_prompt_endpoint_returns_prompt_with_auth(self):
+        view = self.gateway.create_task(
+            {"prompt": "按 prompt 执行", "slug": "prompt-http", "schedule": "0 9 * * *", "workday_only": False}
+        )
+        status, _ = self._get(f"/v1/tasks/{view['id']}/prompt", None)
+        self.assertEqual(status, 401)
+        status, payload = self._get(f"/v1/tasks/{view['id']}/prompt", "test-token")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"task_id": view["id"], "prompt": "按 prompt 执行"})
 
     def test_patch_task_updates_periodic_prompt(self):
         view = self.gateway.create_task(

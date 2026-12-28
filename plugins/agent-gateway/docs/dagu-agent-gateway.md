@@ -49,6 +49,7 @@
 | `PATCH` | `/v1/tasks/{id}` | 修改周期任务的 `prompt`、`name`、`description`、`schedule`、`workday_only` |
 | `GET` | `/v1/tasks/{id}/runs` | 查询运行历史，支持 `limit`（1-100，默认 20）和 `cursor`；立即一次性任务只返回自己的运行 |
 | `GET` | `/v1/tasks/{id}/log` | 查询指定运行或最近一次运行的 `stdout` / `stderr`，可用 `?run_id=` 指定历史运行 |
+| `GET` | `/v1/tasks/{id}/prompt` | 返回任务当前 prompt 原文 `{task_id, prompt}`，不需要任务跑过 |
 | `POST` | `/v1/tasks/{id}/run` | 仅周期任务：立即触发一次运行；一次性任务（含延时一次性）返回 409 `not_supported` |
 | `DELETE` | `/v1/tasks/{id}` | 删除任务；运行中返回 409，需先取消 |
 | `POST` | `/v1/tasks/{id}/disable` | 仅周期任务：调 Dagu `suspend`，状态标 `disabled`；一次性任务（含延时一次性）返回 409 `not_supported` |
@@ -78,6 +79,7 @@
 - 失败状态是 `failed`，不自动重试。
 - `GET /v1/tasks/{id}/runs` 返回 `task_id`、`kind`、`runs` 和 `next_cursor`。每个运行包含 `run_id`、`run_status`、`started_at`、`finished_at`。周期任务和延时一次性任务按 Dagu 的顺序返回历史运行，最新在前；`limit` 控制每页数量，`next_cursor` 非空时把它作为 `cursor` 查询下一页。立即一次性任务只有一次运行，接口只返回它自己的那一条，不会带出共享 `agent-once` 的其他运行。
 - `GET /v1/tasks/{id}/log` 通过 Dagu API 读取步骤 `wake_pi` 的日志：`stdout` 和 `stderr` 各自最多最后 200 行、最多 2 万字符；`truncated` 标记是否截断。`wake_pi` 的 `stdout` 开头会打印本次运行的提示词原文，包在 `===== 提示词 =====` 和 `===== 输出 =====` 两行之间，之后是 pi 输出；内容被截断时提示词可能落在被截掉的部分，完整原文可在 Dagu 界面查看该运行日志。不传 `run_id` 时读取最近一次运行；传 `?run_id=<run_id>` 时读取指定历史运行。立即一次性任务只能查自己的运行，传其他任务的运行 ID 返回 404 `run_not_found`；延时一次性任务和周期任务传不存在的运行 ID 也返回 404 `run_not_found`；延时一次性任务还没到时间或还没有任何运行时返回 404 `no_run`。
+- `GET /v1/tasks/{id}/prompt` 返回 `{task_id, prompt}`，直接读取宿主状态目录里的 prompt 原文，不需要任务先运行过，也不会读取 Dagu 日志；prompt 文件缺失返回 404 `prompt_missing`。
 
 ## 专用工作目录与 AGENTS.md
 

@@ -640,6 +640,17 @@ class Gateway:
         run_status, dagu_error = self._refresh(task)
         return self._view(task, run_status, dagu_error)
 
+    def get_task_prompt(self, task_id):
+        task = self._get_task(task_id)
+        path = self.prompts_dir / f"{task['id']}.txt"
+        try:
+            prompt = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise GatewayError(404, "prompt_missing", "任务 prompt 文件不存在") from None
+        except OSError:
+            raise GatewayError(500, "prompt_unreadable", "读取任务 prompt 失败") from None
+        return {"task_id": task["id"], "prompt": prompt}
+
     @staticmethod
     def _cap_log(text):
         if not isinstance(text, str):
