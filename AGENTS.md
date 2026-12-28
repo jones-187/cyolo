@@ -19,3 +19,4 @@
 - 只支持终端启动。窄例外：仅允许可选插件 `plugins/agent-gateway/` 通过 `plugins/agent-gateway/bin/cyolo-headless-pi.sh` 和 `plugins/local-mcp/` 通过 `plugins/local-mcp/bin/cyolo-local-mcp-headless-pi.sh` 用 `docker exec -i --user jones pi_yolo_env` 无头调用 `pi -p --no-session`（local-mcp 还带 `--no-mcp`，只读调查模式另加只读扩展，总结模式关闭工具、扩展和上下文），cwd 仅限 `$HOME/projects` 与 `/tmp`，不经过 `bin/cyolo` 的版本检查。其他无终端支持仍禁止；不要增加自动重试、锁、审批代理或其他未经确认的生产行为。
 - 测试通过 `cyolo` 命令入口验证外部行为，Docker 可作为系统边界替身。测试只依赖本仓库，不调用外部仓库脚本或路径。真实验证不得执行生产 SQL。
 - 修改其他仓库时先核对其规范和已有未提交内容，只提交本次必要修改。
+- 影响接口、边界或权限约束、难以回退的设计决定写到 `docs/adr/`，编号递增，写清背景、决定和原因；被新决定取代时新增一条并删除旧文件。
