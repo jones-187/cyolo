@@ -45,6 +45,7 @@ cyolo pi --allow-version-mismatch
 | `$HOME/.agents` | 相同绝对路径 | 读写 |
 | 宿主 `.agents/skills/modsearch` 软链解析出的包目录 | 相同绝对路径 | 只读 |
 | `$HOME/.ssh`、`$HOME/.gitconfig`、`$HOME/.githooks` | 相同绝对路径 | 只读 |
+| `$HOME/.config/jgit` | 相同绝对路径 | 读写 |
 | `$HOME/.sdkman`、`/opt/java`、`/opt/maven` | 相同绝对路径；`/opt` 下是宿主 sdkman 的 current 版本 | 只读 |
 
 整个 `$HOME/.sdkman` 只读挂载是为了在容器内按项目切换 JDK 或 Maven 版本，例如 `source ~/.sdkman/bin/sdkman-init.sh && sdk use java 8.0.362-zulu`，这条命令只改当前 shell 的环境变量，不需要写磁盘。只读权限因此不支持 `sdk install` 和 `sdk default`；后者还会改写宿主 `current` 软链，影响宿主自身的构建。
